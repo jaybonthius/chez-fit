@@ -1,0 +1,57 @@
+name: ci
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, macos-26-intel]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: chez-fit
+      - uses: actions/checkout@v7
+        with:
+          repository: jaybonthius/chez-test
+          ref: 0b4c95f0722ae00eb52c41c71381aa067e06e546
+          path: chez-test
+      - uses: jaybonthius/setup-chez-scheme@v1
+      - run: make deps build
+        working-directory: chez-fit
+      - run: make -k test
+        working-directory: chez-fit
+        timeout-minutes: 5
+      - run: make -k test LEVEL=3
+        working-directory: chez-fit
+        timeout-minutes: 5
+
+  differential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: chez-fit
+      - uses: actions/checkout@v7
+        with:
+          repository: jaybonthius/chez-test
+          ref: 0b4c95f0722ae00eb52c41c71381aa067e06e546
+          path: chez-test
+      - uses: actions/checkout@v7
+        with:
+          repository: muktihari/fit
+          ref: d13299967a4505db53801fcd15aee4a9cd2bace2
+          path: muktihari-fit
+      - uses: jaybonthius/setup-chez-scheme@v1
+      - run: python3 -m venv venv && venv/bin/pip install fitdecode==0.11.0
+      - run: make deps differential DIR=../muktihari-fit/testdata PYTHON=../venv/bin/python
+        working-directory: chez-fit
+        timeout-minutes: 15
