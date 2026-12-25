@@ -41,7 +41,7 @@
               (and (= (- ours theirs) fit-epoch) (>= theirs #x10000000))))]
     [(symbol? ours)
      (and (integer? theirs) info
-          (eq? ours (hashtable-ref (type-names (info-type info)) theirs #f)))]
+          (eq? ours (hashtable-ref (info-names info) theirs #f)))]
     [(vector? ours)
      (and (vector? theirs)
           (fx= (vector-length ours) (vector-length theirs))
