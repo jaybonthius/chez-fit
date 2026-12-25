@@ -350,21 +350,23 @@
          x])))
 
   ;; The bits of a field that its components divide, the first element
-  ;; lowest, and how many there are.
+  ;; lowest, how many there are, and whether they are one element's. A float
+  ;; or a string has no bits to divide.
   (define (slot-bits m s)
     (let ([raw (slot-raw m s)]
+          [base (slot-base s)]
           [width (base-size (slot-base s))]
           [size (slot-size s)]
           [pos (fx+ (message-start m) (slot-offset s))]
           [bytes (message-bytes m)]
           [big? (definition-big? (message-definition m))])
       (cond
-        [(or (not raw) (fx= (slot-base s) string-base) (not (fx= (fxmod size width) 0)))
-         (values 0 0)]
+        [(or (not raw) (memv base '(7 8 9)) (not (fx= (fxmod size width) 0)))
+         (values 0 0 #f)]
         [else
          (let loop ([i (fx- size width)] [n 0])
            (if (fx< i 0)
-               (values n (fx* size 8))
+               (values n (fx* size 8) (fx= size width))
                (loop (fx- i width)
                  (logor (ash n (fx* width 8))
                    (bytevector-uint-ref bytes (fx+ pos i)
@@ -378,11 +380,16 @@
     (define out '())
     (define (add! number info value)
       (set! out (cons (cons* number info value) out)))
-    (define (components! components n width)
+    (define (components! components n width one-element?)
+      ;; A lone component carries the whole value, which a writer may have
+      ;; declared wider than the component.
+      (define whole?
+        (and one-element? (pair? components) (null? (cdr components))
+             (not (component-accumulate? (car components)))))
       (let loop ([components components] [position 0])
         (when (and (pair? components) (fx< position width))
           (let* ([c (car components)]
-                 [end (fx+ position (component-bits c))]
+                 [end (if whole? width (fx+ position (component-bits c)))]
                  [x (bitwise-bit-field n position (fxmin end width))])
             (write! c (if (and accumulators (component-accumulate? c))
                           (accumulate! accumulators m c x)
@@ -414,13 +421,13 @@
                    [else (inexact value)]))
                (let ([nested (info-components reading)])
                  (when (pair? nested)
-                   (components! nested raw (fold-left fx+ 0 (map component-bits nested))))))]))))
+                   (components! nested raw (fold-left fx+ 0 (map component-bits nested)) #t))))]))))
     (for-each
       (lambda (s)
         (let ([components (info-components (select m (slot-info s)))])
           (when (pair? components)
-            (let-values ([(n width) (slot-bits m s)])
-              (components! components n width)))))
+            (let-values ([(n width one-element?) (slot-bits m s)])
+              (components! components n width one-element?)))))
       (definition-expandable definition))
     (for-each
       (lambda (entry)

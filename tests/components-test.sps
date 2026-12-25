@@ -39,6 +39,16 @@
     (check-equal? '() (fit-fields m))
     (check-equal? #f (fit-ref m 'enhanced-speed))))
 
+(test "a source declared wider than its component keeps its whole value"
+  (check-equal? 70.0 (fit-ref (message 20 '((6 uint32)) (pack #f '(uint32 70000))) 'enhanced-speed)))
+
+(test "a source of several elements gives its first"
+  (check-equal? 1.0 (fit-ref (message 20 '((6 uint16 2)) (pack #f '(uint16 (1000 2000)))) 'enhanced-speed)))
+
+(test "a float or a string has no bits for components"
+  (check-equal? #f (fit-ref (message 20 '((6 float32)) (pack #f '(float32 2.5))) 'enhanced-speed))
+  (check-equal? #f (fit-ref (message 20 '((6 string 3)) (pack #f '(string (3 "ab")))) 'enhanced-speed)))
+
 (test "compressed speed and distance, through speed to enhanced speed"
   (let ([m (message 20 '((8 byte 3)) (speed+distance 317 160))])
     (check-equal? 3.17 (fit-ref m 'speed))
