@@ -130,7 +130,7 @@
     (nongenerative)
     (sealed #t)
     (fields
-      number big? slots developers size
+      number big? slots by-number developers size
       type timestamp collects expandable produces accumulates?
       (mutable generation) (mutable descriptions))
     (protocol
@@ -145,18 +145,20 @@
                              (lambda (total s)
                                (after (developer-slot-offset s) (developer-slot-size s) total))
                              0 (vector->list developers))))]
+                 ;; A search instead would cost a definition of 255 fields
+                 ;; 255 steps for each field looked up.
+                 [by-number (make-eqv-hashtable)]
                  [first-slots
-                  (let ([seen (make-eqv-hashtable)])
-                    (filter (lambda (s)
-                              (and (not (hashtable-contains? seen (slot-number s)))
-                                   (begin (hashtable-set! seen (slot-number s) #t) #t)))
-                      (vector->list slots)))])
+                  (filter (lambda (s)
+                            (and (not (hashtable-contains? by-number (slot-number s)))
+                                 (begin (hashtable-set! by-number (slot-number s) s) #t)))
+                    (vector->list slots))])
             (when type
               (vector-for-each
                 (lambda (s) (slot-info-set! s (message-type-field type (slot-number s))))
                 slots))
             (let-values ([(expandable produces accumulates?) (expansion-plan type first-slots)])
-              (new number big? slots developers size type
+              (new number big? slots by-number developers size type
                 (find (lambda (s)
                         (and (eqv? (slot-number s) 253) (eqv? (slot-base s) 6) (eqv? (slot-size s) 4)))
                   first-slots)
@@ -195,15 +197,12 @@
                         accumulates?))))))))
 
   (define (definition-slot definition number)
-    (let ([slots (definition-slots definition)])
-      (let loop ([i 0])
-        (and (fx< i (vector-length slots))
-             (let ([s (vector-ref slots i)])
-               (if (fx= (slot-number s) number) s (loop (fx+ i 1))))))))
+    (hashtable-ref (definition-by-number definition) number #f))
 
   (define-record-type (message make-message fit-message?)
     (nongenerative)
     (sealed #t)
+    (opaque #t)
     (fields
       definition bytes start
       (immutable timestamp message-timestamp-raw)
@@ -277,10 +276,16 @@
       [else (vector (convert-element info raw))]))
 
   (define (select m info)
+    ;; Only one integer can equal a reference's value, and reading an array
+    ;; for each subfield of each field would copy it over and over.
+    (define (value number)
+      (let ([s (definition-slot (message-definition m) number)])
+        (if (and s (not (fx= (slot-size s) (base-size (slot-base s)))))
+            #f
+            (raw-ref m number))))
     (or (and (pair? (info-subfields info))
              (find (lambda (sub)
-                     (exists (lambda (reference)
-                               (eqv? (raw-ref m (car reference)) (cdr reference)))
+                     (exists (lambda (reference) (eqv? (value (car reference)) (cdr reference)))
                        (info-references sub)))
                (info-subfields info)))
         info))
@@ -343,11 +348,11 @@
           [big? (definition-big? (message-definition m))])
       (cond
         [(or (not raw) (memv base '(7 8 9)) (not (fx= (fxmod size width) 0)))
-         (values 0 0 #f)]
+         (values 0 0)]
         [else
          (let loop ([i (fx- size width)] [n 0])
            (if (fx< i 0)
-               (values n (fx* size 8) (fx= size width))
+               (values n (fx* size 8))
                (loop (fx- i width)
                  (logor (ash n (fx* width 8))
                    (bytevector-uint-ref bytes (fx+ pos i)
@@ -361,16 +366,11 @@
     (define out '())
     (define (add! number info value)
       (set! out (cons (cons* number info value) out)))
-    (define (components! components n width one-element?)
-      ;; A lone component carries the whole value, which a writer may have
-      ;; declared wider than the component.
-      (define whole?
-        (and one-element? (pair? components) (null? (cdr components))
-             (not (component-accumulate? (car components)))))
+    (define (components! components n width)
       (let loop ([components components] [position 0])
         (when (and (pair? components) (fx< position width))
           (let* ([c (car components)]
-                 [end (if whole? width (fx+ position (component-bits c)))]
+                 [end (fx+ position (component-bits c))]
                  [x (bitwise-bit-field n position (fxmin end width))])
             (write! c (if (and accumulators (component-accumulate? c))
                           (accumulate! accumulators m c x)
@@ -402,13 +402,13 @@
                    [else (inexact value)]))
                (let ([nested (info-components reading)])
                  (when (pair? nested)
-                   (components! nested raw (fold-left fx+ 0 (map component-bits nested)) #t))))]))))
+                   (components! nested raw (fold-left fx+ 0 (map component-bits nested))))))]))))
     (for-each
       (lambda (s)
         (let ([components (info-components (select m (slot-info s)))])
           (when (pair? components)
-            (let-values ([(n width one-element?) (slot-bits m s)])
-              (components! components n width one-element?)))))
+            (let-values ([(n width) (slot-bits m s)])
+              (components! components n width)))))
       (definition-expandable definition))
     (for-each
       (lambda (entry)
@@ -440,11 +440,9 @@
       (let ([x (raw-ref m field)])
         (and (fixnum? x) (fx<= 0 x limit) x)))
     (define (text field)
-      (let ([x (raw-ref m field)])
-        (cond
-          [(string? x) x]
-          [(vector? x) (vector-ref x 0)]
-          [else #f])))
+      (let* ([x (raw-ref m field)]
+             [x (if (vector? x) (vector-ref x 0) x)])
+        (and (string? x) (string->immutable-string x))))
     (let ([data-index (number 0 255)]
           [field (number 1 255)]
           [base (number 2 255)])
@@ -458,6 +456,7 @@
   (define-record-type (developer-field make-developer-field fit-developer-field?)
     (nongenerative)
     (sealed #t)
+    (opaque #t)
     (fields
       (immutable data-index fit-developer-field-data-index)
       (immutable number fit-developer-field-number)

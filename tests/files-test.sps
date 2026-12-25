@@ -39,9 +39,25 @@
   (let ([bv (fit-file records-of-one)])
     (check-equal? 12 (offset (reseal (with-byte bv 12 (logxor 1 (bytevector-u8-ref bv 12))))))))
 
-(test "a header of another size, or without .FIT"
+(test "a longer header than 14 bytes is skipped over, its CRC still checked"
+  (let* ([bv (fit-file records-of-one)]
+         [end (bytevector-length bv)]
+         [head (make-bytevector 14)]
+         [body (make-bytevector (- end 16))])
+    (bytevector-copy! bv 0 head 0 14)
+    (bytevector-copy! bv 14 body 0 (- end 16))
+    (bytevector-u8-set! head 0 16)
+    (let ([c (let ([first (make-bytevector 12)])
+               (bytevector-copy! head 0 first 0 12)
+               (crc first))])
+      (bytevector-u16-set! head 12 c (endianness little))
+      (let ([longer (reseal (append-bytes head #vu8(7 7) body #vu8(0 0)))])
+        (check-equal? '(0) (numbers longer))
+        (check-equal? 12 (offset (reseal (with-byte longer 12 (logxor 1 (bytevector-u8-ref longer 12))))))))))
+
+(test "a header of less than 12 bytes, or without .FIT"
   (let ([bv (fit-file records-of-one)])
-    (check-equal? 0 (offset (with-byte bv 0 13)))
+    (check-equal? 0 (offset (with-byte bv 0 11)))
     (check-equal? 0 (offset (with-byte bv 8 (char->integer #\x))))
     (check-equal? 0 (offset (string->utf8 "<?xml version=\"1.0\"?><gpx></gpx>")))))
 
@@ -86,6 +102,7 @@
 (test "bytes after a file that are not another one"
   (let ([bv (fit-file records-of-one)])
     (check-equal? (bytevector-length bv) (offset (append-bytes bv (make-bytevector 20 0))))
+    (check-equal? (bytevector-length bv) (offset (append-bytes bv (bytevector 11))))
     ;; A header begun and not finished is a file cut short.
     (check-equal? (+ 1 (bytevector-length bv)) (offset (append-bytes bv (bytevector 14))))))
 

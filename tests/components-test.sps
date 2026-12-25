@@ -39,8 +39,16 @@
     (check-equal? '() (fit-fields m))
     (check-equal? #f (fit-ref m 'enhanced-speed))))
 
-(test "a source declared wider than its component keeps its whole value"
-  (check-equal? 70.0 (fit-ref (message 20 '((6 uint32)) (pack #f '(uint32 70000))) 'enhanced-speed)))
+(test "bits past a field's components are ignored"
+  (let ([m (message 20 '((6 uint32)) (pack #f '(uint32 70000)))])
+    (check-equal? 70.0 (fit-ref m 'speed))
+    (check-equal? 4.464 (fit-ref m 'enhanced-speed))))
+
+(test "a field that runs out of bits gives its components what it has"
+  (let ([m (message 21 '((0 enum) (3 uint16)) (pack #f '(enum 42) '(uint16 #x180b)))])
+    (check-equal? 11 (fit-ref m 'rear-gear-num))
+    (check-equal? 24 (fit-ref m 'rear-gear))
+    (check-equal? #f (fit-ref m 'front-gear-num))))
 
 (test "a source of several elements gives its first"
   (check-equal? 1.0 (fit-ref (message 20 '((6 uint16 2)) (pack #f '(uint16 (1000 2000)))) 'enhanced-speed)))

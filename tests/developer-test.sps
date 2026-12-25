@@ -96,6 +96,14 @@
     (check-equal? 2 (vector-length (fit-ref m 'left-power-phase)))
     (check-equal? 70000 (fit-developer-field-value (car (fit-developer-fields m))))))
 
+(test "a description whose name is not a string has none"
+  (check-equal? #f
+    (fit-developer-field-name
+      (car (fit-developer-fields
+             (cadr (read-one (definition 1 206 '((0 uint8) (1 uint8) (2 uint8) (3 uint8 2)))
+                             (data 1 0 0 2 7 8)
+                             (definition 0 20 '() '((0 1 0))) (data 0 5))))))))
+
 (test "a developer field of no size is left out"
   (check-equal? '(())
     (developer-views (definition 0 20 '() '((0 0 0))) (data 0))))

@@ -31,14 +31,20 @@
   (define (table->component c)
     (apply make-component (vector->list c)))
 
+  ;; fit-units hands these strings to callers.
+  (define (units->immutable units)
+    (and units (string->immutable-string units)))
+
   (define (table->info entry)
     (let-values ([(number name type array? scale offset units components subfields)
                   (apply values (vector->list entry))])
-      (make-info number name type array? scale offset units (map table->component components)
+      (make-info number name type array? scale offset (units->immutable units)
+        (map table->component components)
         (map (lambda (s)
                (let-values ([(sub-name sub-type sub-scale sub-offset sub-units sub-components references)
                              (apply values (vector->list s))])
-                 (make-info number sub-name sub-type array? sub-scale sub-offset sub-units
+                 (make-info number sub-name sub-type array? sub-scale sub-offset
+                   (units->immutable sub-units)
                    (map table->component sub-components) '() references)))
              subfields)
         '())))

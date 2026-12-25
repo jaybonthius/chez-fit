@@ -106,6 +106,14 @@
   (check-equal? 1 (fit-ref (message 21 '(0 enum 99) '(3 uint32 1)) 'data))
   (check-equal? #f (fit-ref (message 21 '(3 uint32 1)) 'timer-trigger)))
 
+(test "a reference field that holds several values chooses no subfield"
+  (let ([m (message 21 '(0 enum 2 (11 11)) '(3 uint32 3700))])
+    (check-equal? 3700 (fit-ref m 'data))
+    (check-equal? #f (fit-ref m 'battery-level))))
+
+(test "strings handed to callers cannot be changed"
+  (check (immutable-string? (fit-units (message 20 '(3 uint8 1)) 'heart-rate))))
+
 (test "a subfield changes a name by the sport or the manufacturer"
   (let ([running (message 18 '(5 enum 1) '(10 uint32 800) '(18 uint8 85))]
         [cycling (message 18 '(5 enum 2) '(10 uint32 800) '(18 uint8 85))])

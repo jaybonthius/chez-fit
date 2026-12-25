@@ -156,6 +156,14 @@
     (lambda (n)
       (concatenate (definition 0 20 (copies 255 6 'uint8))
         (repeat n (data 0 (make-bytevector 255 1))))) 100)
+  (check-linear "a field with subfields 255 times a message, its reference absent"
+    (lambda (n)
+      (concatenate (definition 0 21 (copies 255 3 'uint8))
+        (repeat n (data 0 (make-bytevector 255 1))))) 100)
+  (check-linear "a field with subfields beside a long reference"
+    (lambda (n)
+      (concatenate (definition 0 21 (cons '(0 byte 255) (copies 254 3 'uint8)))
+        (repeat n (data 0 (make-bytevector 509 1))))) 100)
   (check-linear "an accumulated field 255 times a message"
     (lambda (n)
       (concatenate (definition 0 20 (copies 255 18 'uint8))
