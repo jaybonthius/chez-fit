@@ -52,7 +52,7 @@
 
   ;; The definition message at pos, and the position after it. end is where
   ;; the records end.
-  (define (read-definition bytes pos end developer?)
+  (define (read-definition bytes pos end developer? accumulators)
     (define (need stop)
       (when (fx> stop end)
         (broken pos "a definition message runs past the end of the records")))
@@ -79,7 +79,8 @@
                      (cons (make-slot field base offset size) slots))]))
               (let ([slots (list->vector (reverse slots))])
                 (define (finish developers after)
-                  (values (make-definition number big? slots (list->vector (reverse developers)))
+                  (values (make-definition number big? slots (list->vector (reverse developers))
+                            accumulators)
                     after))
                 (if (not developer?)
                     (finish '() after)
@@ -164,7 +165,7 @@
               (when (eqv? (definition-number definition) 206)
                 (describe! m at))
               (unless (null? (definition-collects definition))
-                (message-collect! m accumulators))
+                (message-collect! m))
               (when (definition-accumulates? definition)
                 (message-expand! m accumulators))
               (values (proc acc m) after))))))
@@ -180,7 +181,7 @@
                  (loop acc after))]
               [(fxlogtest header #x40)
                (let-values ([(definition after)
-                             (read-definition bytes pos end (fxlogtest header #x20))])
+                             (read-definition bytes pos end (fxlogtest header #x20) accumulators)])
                  (vector-set! definitions (fxand header 15) definition)
                  (loop acc after))]
               [else

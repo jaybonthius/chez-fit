@@ -9,7 +9,7 @@ DEPENDENCIES := $(TEST_DIR)/build/obj/src
 LIBDIRS := src::$(OBJ)/src:tests::$(OBJ)/tests:$(DEPENDENCIES)
 TESTS := $(sort $(wildcard tests/*-test.sps))
 
-.PHONY: deps build test differential tables clean $(TESTS:%=run/%)
+.PHONY: deps build test differential bench tables clean $(TESTS:%=run/%)
 
 deps:
 	$(MAKE) -C $(TEST_DIR) SCHEME=$(SCHEME) CAP='$(CAP)' build
@@ -39,6 +39,14 @@ differential: build
 	find '$(DIR)' -iname '*.fit' -print0 | sort -z \
 	  | xargs -0 $(PYTHON) -W ignore tests/reference/fitdecode_dump.py \
 	  | $(CAP) $(SCHEME) -q --libdirs '$(LIBDIRS)' --program tests/differential.sps
+
+# Level 3 removes Chez's safety checks, so its figures show what they cost.
+bench:
+	cd bench/reference && go build -o ../../build/bench-reference .
+	$(CAP) $(SCHEME) -q --script bench/measure.ss 2 '$(DIR)'/*.fit
+	$(CAP) $(SCHEME) -q --script bench/measure.ss 3 '$(DIR)'/*.fit
+	$(CAP) ./build/bench-reference '$(DIR)'/*.fit
+	$(CAP) $(PYTHON) -W ignore bench/fitdecode_bench.py '$(DIR)'/*.fit
 
 tables:
 	cd gen && go run . > ../src/fit/tables.sls

@@ -146,7 +146,7 @@
       number big? slots developers size
       type                    ; the message type the profile gives, or #f
       timestamp               ; the slot that holds a uint32 field 253, or #f
-      collects                ; slots whose values accumulated components start from
+      collects                ; (slot . accumulator) for fields components add to
       expandable              ; slots that may hold components
       produces                ; field numbers those components may write
       accumulates?
@@ -154,7 +154,7 @@
       (mutable descriptions))
     (protocol
       (lambda (new)
-        (lambda (number big? slots developers)
+        (lambda (number big? slots developers accumulators)
           (let* ([type (message-type-of number)]
                  [size (let ([after (lambda (offset size total) (fxmax total (fx+ offset size)))])
                          (fxmax
@@ -181,7 +181,12 @@
                         (and (eqv? (slot-number s) 253) (eqv? (slot-base s) 6) (eqv? (slot-size s) 4)))
                   first-slots)
                 (if type
-                    (filter (lambda (s) (memv (slot-number s) (message-type-targets type))) first-slots)
+                    (fold-left
+                      (lambda (out s)
+                        (if (memv (slot-number s) (message-type-targets type))
+                            (cons (cons s (accumulator accumulators number (slot-number s))) out)
+                            out))
+                      '() first-slots)
                     '())
                 expandable produces accumulates? 0 #f)))))))
 
@@ -306,48 +311,52 @@
 
   ;;; Components
 
-  ;; (message number . field number) -> #(seed units last): seed is the
-  ;; physical value of the last full field, until a component uses it.
+  ;; The state of a field that components add to is #(seed info units last):
+  ;; seed is the raw value of the last full field and info its reading, until a
+  ;; component starts from them; units is the total in the component's own
+  ;; units, or #f before the first.
   (define (make-accumulators)
     (make-eqv-hashtable))
 
-  (define (accumulator-key m number)
-    (fx+ (fx* (definition-number (message-definition m)) 256) number))
+  (define (accumulator accumulators message field)
+    (let ([key (fx+ (fx* message 256) field)])
+      (or (hashtable-ref accumulators key #f)
+          (let ([a (vector #f #f #f 0)])
+            (hashtable-set! accumulators key a)
+            a))))
 
-  (define (message-collect! m accumulators)
+  (define (message-collect! m)
     (for-each
-      (lambda (s)
-        (let* ([raw (slot-raw m s)]
+      (lambda (pair)
+        (let* ([s (car pair)]
+               [raw (slot-raw m s)]
                [x (if (vector? raw)
                       (let loop ([i (fx- (vector-length raw) 1)])
                         (and (fx>= i 0) (or (vector-ref raw i) (loop (fx- i 1)))))
                       raw)])
-          (when (and (real? x) (not (nan? x)) (not (infinite? x)))
-            (let ([seed (scaled x (info-scale (slot-info s)) (info-offset (slot-info s)))]
-                  [key (accumulator-key m (slot-number s))])
-              (cond
-                [(hashtable-ref accumulators key #f) => (lambda (a) (vector-set! a 0 seed))]
-                [else (hashtable-set! accumulators key (vector seed 0 0))])))))
+          ;; A float field could hold what has no whole number of units.
+          (when (and (real? x) (< -1e18 x 1e18))
+            (vector-set! (cdr pair) 0 x)
+            (vector-set! (cdr pair) 1 (slot-info s)))))
       (definition-collects (message-definition m))))
 
   (define (accumulate! accumulators m c x)
-    (let* ([key (accumulator-key m (component-number c))]
-           [mask (- (expt 2 (component-bits c)) 1)]
-           [a (hashtable-ref accumulators key #f)])
-      (cond
-        [a
-         (let ([seed (vector-ref a 0)])
-           (when seed
-             (let ([units (exact (round (* (+ seed (component-offset c)) (component-scale c))))])
-               (vector-set! a 0 #f)
-               (vector-set! a 1 units)
-               (vector-set! a 2 (logand units mask)))))
-         (vector-set! a 1 (+ (vector-ref a 1) (logand (- x (vector-ref a 2)) mask)))
-         (vector-set! a 2 x)
-         (vector-ref a 1)]
-        [else
-         (hashtable-set! accumulators key (vector #f x x))
-         x])))
+    (let ([a (accumulator accumulators (definition-number (message-definition m))
+               (component-number c))]
+          [mask (- (expt 2 (component-bits c)) 1)])
+      (let ([seed (vector-ref a 0)]
+            [info (vector-ref a 1)])
+        (when seed
+          (let ([units (exact (round (* (+ (scaled seed (info-scale info) (info-offset info))
+                                           (component-offset c))
+                                        (component-scale c))))])
+            (vector-set! a 0 #f)
+            (vector-set! a 2 units)
+            (vector-set! a 3 (logand units mask)))))
+      (let ([units (vector-ref a 2)])
+        (vector-set! a 2 (if units (+ units (logand (- x (vector-ref a 3)) mask)) x))
+        (vector-set! a 3 x)
+        (vector-ref a 2))))
 
   ;; The bits of a field that its components divide, the first element
   ;; lowest, how many there are, and whether they are one element's. A float
@@ -609,29 +618,29 @@
   (define (fit-fields m)
     (check-message 'fit-fields m)
     (let* ([definition (message-definition m)]
+           [slots (definition-slots definition)]
            [timestamp (message-timestamp-raw m)]
-           [direct
-            (fold-right
-              (lambda (s rest)
-                (let ([raw (slot-raw m s)]
-                      [info (slot-info s)])
-                  (cond
-                    [(not raw) rest]
-                    [info (let ([reading (select m info)])
-                            (cons (cons (info-name reading) (convert reading raw)) rest))]
-                    [(eqv? (slot-number s) 253)
-                     (cons (cons 'timestamp (if (fixnum? raw) (date raw) raw)) rest)]
-                    [else (cons (cons (slot-number s) raw) rest)])))
-              '()
-              (vector->list (definition-slots definition)))]
-           [direct (if timestamp
-                       (cons (cons 'timestamp (date timestamp)) direct)
-                       direct)])
-      (if (null? (definition-produces definition))
-          direct
-          (append direct
-                  (map (lambda (entry) (cons (info-name (cadr entry)) (cddr entry)))
-                    (expansions m))))))
+           [expanded
+            (if (null? (definition-produces definition))
+                '()
+                (map (lambda (entry) (cons (info-name (cadr entry)) (cddr entry)))
+                  (expansions m)))])
+      (let loop ([i (fx- (vector-length slots) 1)] [out expanded])
+        (if (fx< i 0)
+            (if timestamp
+                (cons (cons 'timestamp (date timestamp)) out)
+                out)
+            (let* ([s (vector-ref slots i)]
+                   [raw (slot-raw m s)]
+                   [info (slot-info s)])
+              (loop (fx- i 1)
+                (cond
+                  [(not raw) out]
+                  [info (let ([reading (select m info)])
+                          (cons (cons (info-name reading) (convert reading raw)) out))]
+                  [(eqv? (slot-number s) 253)
+                   (cons (cons 'timestamp (if (fixnum? raw) (date raw) raw)) out)]
+                  [else (cons (cons (slot-number s) raw) out)])))))))
 
   (define (fit-developer-fields m)
     (check-message 'fit-developer-fields m)
