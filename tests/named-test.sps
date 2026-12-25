@@ -47,8 +47,18 @@
     (check-equal? '#(0.8 #f 1.5) (fit-ref m 'time)))
   (check-equal? '#(0.8) (fit-ref (message 78 '(0 uint16 800)) 'time)))
 
-(test "a field with more elements than the profile gives it is a vector"
-  (check-equal? '#(1.0 2.0) (fit-ref (message 20 '(73 uint32 2 (1000 2000))) 'enhanced-speed)))
+(test "a field with more elements than the profile gives it is its first"
+  (let ([m (message 20 '(73 uint32 2 (1000 2000)))])
+    (check-equal? 1.0 (fit-ref m 'enhanced-speed))
+    (check-equal? '((enhanced-speed . 1.0)) (fit-fields m))
+    (check-equal? '#(1000 2000) (fit-raw-ref m 73)))
+  (let ([m (message 20 '(73 uint32 2 (#xffffffff 2000)))])
+    (check-equal? #f (fit-ref m 'enhanced-speed))
+    (check-equal? #f (fit-units m 'enhanced-speed))
+    (check-equal? '() (fit-fields m))))
+
+(test "a field the profile does not know keeps every element"
+  (check-equal? '#(1 2) (fit-ref (message 20 '(200 uint16 2 (1 2))) 200)))
 
 (test "a one-byte number written as a byte"
   (check-equal? 150 (fit-ref (message 20 '(3 byte 150)) 'heart-rate))

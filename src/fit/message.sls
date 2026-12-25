@@ -281,14 +281,18 @@
        => (lambda (names) (if (fixnum? x) (hashtable-ref names x x) x))]
       [else (scaled x (info-scale info) (info-offset info))]))
 
-  ;; A raw value as its reading gives it. Without one, the raw value stands.
+  ;; A raw value as its reading gives it; without one it stands. A field the
+  ;; profile gives one value is its first element, which is what Garmin's
+  ;; profile defines of a longer one.
   (define (convert info raw)
     (cond
       [(not (and info raw)) raw]
       [(vector? raw)
-       (if (and (eq? (info-type info) 'string) (not (info-array? info)))
-           (vector-ref raw 0)
-           (vector-map (lambda (x) (and x (convert-element info x))) raw))]
+       (cond
+         [(info-array? info)
+          (vector-map (lambda (x) (and x (convert-element info x))) raw)]
+         [(vector-ref raw 0) => (lambda (x) (convert-element info x))]
+         [else #f])]
       [(string? raw) raw]
       [(bytevector? raw)
        ;; A writer may give a one-byte number the byte type.
@@ -595,7 +599,8 @@
           [raw
            (cond
              [(not (wanted? reading)) (values #f #f)]
-             [reading (values reading (convert reading raw))]
+             [reading (let ([value (convert reading raw)])
+                        (values (and value reading) value))]
              ;; Field 253 is the timestamp in every message.
              [(eqv? number 253) (values #f (if (fixnum? raw) (date raw) raw))]
              [else (values #f raw)])]
@@ -636,8 +641,11 @@
               (loop (fx- i 1)
                 (cond
                   [(not raw) out]
-                  [info (let ([reading (select m info)])
-                          (cons (cons (info-name reading) (convert reading raw)) out))]
+                  [info (let* ([reading (select m info)]
+                               [value (convert reading raw)])
+                          (if value
+                              (cons (cons (info-name reading) value) out)
+                              out))]
                   [(eqv? (slot-number s) 253)
                    (cons (cons 'timestamp (if (fixnum? raw) (date raw) raw)) out)]
                   [else (cons (cons (slot-number s) raw) out)])))))))

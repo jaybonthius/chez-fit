@@ -74,7 +74,7 @@
                                (for-all (lambda (i j) (or (equal? i j) (and i j (= i j))))
                                  (vector->list x) (vector->list y))))
                 (let ([f (find (lambda (f) (eqv? (vector-ref f 0) (car a))) reference)])
-                  (unless (known? m (car a) x (vector-ref f 3) y reference)
+                  (unless (or (one-element? x y) (known? m (car a) x (vector-ref f 3) y reference))
                     (differ! file 'raw (fit-message-number m) (car a) x y))))))
           ours theirs)
         (differ! file 'raw-fields (fit-message-number m) #f (map car ours) (map car theirs)))))
@@ -108,36 +108,116 @@
        (eqv? (bytevector-u8-ref ours 0) theirs)))
 
 ;; It drops the bytes of a string that are not UTF-8, which (fit) replaces.
+;; muktihari shapes a value by the profile, where the raw level shapes it by
+;; how many elements the file holds.
+(define (one-element? ours theirs)
+  (and (vector? theirs) (fx= (vector-length theirs) 1) (equal? ours (vector-ref theirs 0))))
+
 (define (only-replacements? ours theirs)
   (let ([first (if (vector? ours) (vector-ref ours 0) ours)])
     (and (not theirs) (string? first)
          (for-all (lambda (c) (char=? c #\xfffd)) (string->list first)))))
 
+;; The number a component of some field in the profile writes.
+(define (component-target? m number)
+  (let ([type (message-type-of (fit-message-number m))])
+    (and type
+         (exists
+           (lambda (source)
+             (let ([info (message-type-field type source)])
+               (and info
+                    (exists (lambda (reading)
+                              (exists (lambda (c) (eqv? (component-number c) number))
+                                (info-components reading)))
+                      (cons info (info-subfields info))))))
+           (map car (fit-raw-fields m))))))
+
+;; muktihari stops expanding a field's components at the first that is zero,
+;; so it lacks what follows, and its running totals fall behind by whole turns
+;; of a heart rate timestamp's 12 bits at 1/1024 s.
+(define (stopped-at-zero? m ours theirs)
+  (and (eqv? (fit-message-number m) 132)
+       (vector? ours)
+       (or (not theirs)
+           (and (vector? theirs)
+                (fx<= (vector-length theirs) (vector-length ours))
+                (for-all (lambda (a b)
+                           (let ([turns (/ (- a b) 4.0)])
+                             (= turns (round turns))))
+                  (list-head (vector->list ours) (vector-length theirs))
+                  (vector->list theirs))))))
+
+;; fitdecode does not start a heart rate's running total from the full
+;; timestamp before it, so it is off by whole turns, and gives each value
+;; as a field of its own.
+(define (unseeded-total? m ours theirs)
+  (and (eqv? (fit-message-number m) 132)
+       (vector? ours) (real? theirs)
+       (let ([turns (/ (- (vector-ref ours 0) theirs) 4.0)])
+         (= turns (round turns)))))
+
+(define (first-element? ours theirs)
+  (and (vector? ours) (fx> (vector-length ours) 1) (equal? (vector-ref ours 0) theirs)))
+
+;; fitdecode shapes a value by how many elements the file holds, and picks the
+;; first element of a developer field's strings.
+(define (same-element? a b info tolerance)
+  (and (vector? a) (not (vector? b)) (fx> (vector-length a) 0)
+       (vector-ref a 0)
+       (same-value? (vector-ref a 0) b info tolerance)))
+
+;; The names of two subfields of one field: fitdecode orders subfields unlike
+;; the profile muktihari follows, so where two match it picks the other.
+(define (sibling-subfields? m a b)
+  (let ([type (message-type-of (fit-message-number m))])
+    (and (symbol? a) (symbol? b)
+         (let ([x (message-type-name-ref type a)] [y (message-type-name-ref type b)])
+           (and x y (cdr x) (cdr y) (eqv? (car x) (car y)))))))
+
 (define (known? m number ours theirs raw-theirs reference)
   (cond
+    [(unseeded-total? m ours theirs)
+     (explain! "the reference does not start a running total from the last full value") #t]
+    [(stopped-at-zero? m ours theirs)
+     (explain! "the reference stops expanding a field at a component that is zero") #t]
+    [(first-element? ours raw-theirs)
+     (explain! "the reference keeps only the first element of a field the profile gives one value") #t]
     [(expansion-of-another? m number theirs reference)
      (explain! "the reference writes a component over the file's own field") #t]
     [(and (symbol? ours) (vector? theirs) (fx= (vector-length theirs) 1))
      (explain! "the reference reads a field shorter than its type as bytes") #t]
     [(short-number? ours raw-theirs)
      (explain! "the reference reads a field shorter than its type as a number") #t]
-    [(and (vector? ours) (string? raw-theirs) (equal? (vector-ref ours 0) raw-theirs))
-     (explain! "the reference reads only the first string of a field the profile gives one") #t]
     [(only-replacements? ours raw-theirs)
      (explain! "the reference drops a string's bytes that are not UTF-8") #t]
     [else #f]))
 
 ;; Every field the reference gives a value must be in fit-fields with the
 ;; same name and value, and no other.
+;; The names and scales of a message the profile table leaves out are not
+;; (fit)'s to give, so only its raw values are compared.
 (define (compare-named! file m all)
+  (when (message-type-of (fit-message-number m))
+    (compare-known! file m all)))
+
+(define (compare-known! file m all)
   (let loop ([reference (filter (lambda (f) (vector-ref f 3)) all)]
              [ours (fit-fields m)])
     (if (null? reference)
         (for-each
           (lambda (entry)
-            (if (only-replacements? (cdr entry) #f)
-                (explain! "the reference drops a string's bytes that are not UTF-8")
-                (differ! file 'extra (fit-message-number m) (car entry) (cdr entry) #f)))
+            (let ([number (or (let ([ref (and (symbol? (car entry))
+                                             (message-type-name-ref
+                                               (message-type-of (fit-message-number m)) (car entry)))])
+                                (and ref (car ref)))
+                              (car entry))])
+              (cond
+                [(only-replacements? (cdr entry) #f)
+                 (explain! "the reference drops a string's bytes that are not UTF-8")]
+                [(or (stopped-at-zero? m (cdr entry) #f)
+                     (and (eqv? (cdr entry) 0) (component-target? m number)))
+                 (explain! "the reference stops expanding a field at a component that is zero")]
+                [else (differ! file 'extra (fit-message-number m) (car entry) (cdr entry) #f)])))
           ours)
         (let* ([f (car reference)]
                [number (vector-ref f 0)]
@@ -149,8 +229,13 @@
                       [else id])]
                [entry (assv key ours)])
           (set! field-count (fx+ field-count 1))
-          (if (not entry)
-              (begin
+          (cond
+            [(and (not entry)
+                  (find (lambda (e) (sibling-subfields? m (car e) key)) ours))
+             => (lambda (other)
+                  (explain! "the reference picks another of two subfields that both match")
+                  (loop (cdr reference) (remq other ours)))]
+            [(not entry)
                 ;; fitdecode lists what a component expands to beside the
                 ;; field the file holds; (fit) has the file's alone.
                 (if (exists (lambda (g)
@@ -158,8 +243,10 @@
                                    (or (vector-ref f 4) (vector-ref g 4))))
                       all)
                     (explain! "the reference lists a component beside the file's own field")
-                    (differ! file 'missing (fit-message-number m) key #f theirs))
-                (loop (cdr reference) ours))
+                    (unless (stopped-at-zero? m theirs #f)
+                      (differ! file 'missing (fit-message-number m) key #f theirs)))
+             (loop (cdr reference) ours)]
+            [else
               (let* ([info (field-info m key)]
                      ;; The reference truncates what a component expands to.
                      [tolerance (if (and (vector-ref f 4) info)
@@ -167,9 +254,12 @@
                                     0)])
                 (cond
                   [(same-value? (cdr entry) theirs info tolerance)]
+                  [(or (same-element? (cdr entry) theirs info tolerance)
+                       (same-element? theirs (cdr entry) info tolerance))
+                   (explain! "the reference shapes an array by the file, not by the profile")]
                   [(known? m number (cdr entry) theirs (vector-ref f 2) all)]
                   [else (differ! file 'value (fit-message-number m) key (cdr entry) theirs)])
-                (loop (cdr reference) (remq entry ours))))))))
+                (loop (cdr reference) (remq entry ours)))])))))
 
 (define (compare-developers! file m reference)
   (let ([ours (fit-developer-fields m)])
@@ -189,7 +279,9 @@
                (unless (or (equal? x y)
                           (and (bytevector? x) (vector? y)
                                (equal? (bytevector->u8-list x) (vector->list y))) (and (number? x) (number? y) (same-number? x y 0)))
-                 (differ! file 'developer (fit-message-number m) (vector-ref f 1) x y)))])))
+                 (if (first-element? x y)
+                     (explain! "the reference keeps only the first element of a developer field")
+                     (differ! file 'developer (fit-message-number m) (vector-ref f 1) x y))))])))
       reference)
     (unless (fx>= (length reference) (length ours))
       (differ! file 'developer-extra (fit-message-number m) #f (length ours) (length reference)))))
