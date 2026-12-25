@@ -107,7 +107,17 @@
       types)))
 
 (test "a field number given twice is found where it first appears, and listed twice"
-  (let ([m (car (read-one (definition 0 20 '((3 uint8) (3 uint8))) (data 0 60 61)))])
+  (let ([m (car (read-one (definition 0 20 '((3 uint8) (4 uint8) (3 uint8))) (data 0 60 90 61)))])
     (check-equal? 60 (fit-ref m 'heart-rate))
-    (check-equal? '((3 . 60) (3 . 61)) (fit-raw-fields m))
-    (check-equal? '((heart-rate . 60) (heart-rate . 61)) (fit-fields m))))
+    (check-equal? 60 (fit-raw-ref m 3))
+    (check-equal? '((3 . 60) (4 . 90) (3 . 61)) (fit-raw-fields m))
+    (check-equal? '((heart-rate . 60) (cadence . 90) (heart-rate . 61)) (fit-fields m))))
+
+(test "a timestamp given twice is the first"
+  (let ([messages (read-one (definition 0 20 '((253 uint32) (3 uint8) (253 uint32)))
+                            (data 0 (pack #f '(uint32 1000000000) '(uint8 1) '(uint32 1000000500)))
+                            (definition 1 20 '())
+                            (compressed 1 2))])
+    (check-equal? 1000000000 (fit-raw-ref (car messages) 253))
+    ;; The next compressed header counts from the first too.
+    (check-equal? 1000000002 (fit-raw-ref (cadr messages) 253))))

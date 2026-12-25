@@ -148,11 +148,18 @@
                  ;; A search instead would cost a definition of 255 fields
                  ;; 255 steps for each field looked up.
                  [by-number (make-eqv-hashtable)]
+                 ;; filter may call its predicate in any order, so it could
+                 ;; keep the later of two slots that share a number.
                  [first-slots
-                  (filter (lambda (s)
-                            (and (not (hashtable-contains? by-number (slot-number s)))
-                                 (begin (hashtable-set! by-number (slot-number s) s) #t)))
-                    (vector->list slots))])
+                  (reverse
+                    (fold-left
+                      (lambda (out s)
+                        (if (hashtable-contains? by-number (slot-number s))
+                            out
+                            (begin
+                              (hashtable-set! by-number (slot-number s) s)
+                              (cons s out))))
+                      '() (vector->list slots)))])
             (when type
               (vector-for-each
                 (lambda (s) (slot-info-set! s (message-type-field type (slot-number s))))
@@ -166,7 +173,7 @@
                     (fold-left
                       (lambda (out s)
                         (if (memv (slot-number s) (message-type-targets type))
-                            (cons (cons s (accumulator accumulators number (slot-number s))) out)
+                            (cons (cons s (accumulator-for accumulators number (slot-number s))) out)
                             out))
                       '() first-slots)
                     '())
@@ -290,16 +297,23 @@
                (info-subfields info)))
         info))
 
-  ;; The state of a field that components add to is #(seed info units last).
   ;; The last full value stays raw until a component needs it, as almost no
   ;; file has one and every record would otherwise pay for its scaling.
+  (define-record-type accumulator
+    (nongenerative)
+    (sealed #t)
+    (fields (mutable seed) (mutable info) (mutable total) (mutable last))
+    (protocol
+      (lambda (new)
+        (lambda () (new #f #f #f 0)))))
+
   (define (make-accumulators)
     (make-eqv-hashtable))
 
-  (define (accumulator accumulators message field)
+  (define (accumulator-for accumulators message field)
     (let ([key (fx+ (fx* message 256) field)])
       (or (hashtable-ref accumulators key #f)
-          (let ([a (vector #f #f #f 0)])
+          (let ([a (make-accumulator)])
             (hashtable-set! accumulators key a)
             a))))
 
@@ -307,6 +321,7 @@
     (for-each
       (lambda (pair)
         (let* ([s (car pair)]
+               [a (cdr pair)]
                [raw (slot-raw m s)]
                [x (if (vector? raw)
                       (let loop ([i (fx- (vector-length raw) 1)])
@@ -314,27 +329,35 @@
                       raw)])
           ;; A float field could hold what has no whole number of units.
           (when (and (real? x) (< -1e18 x 1e18))
-            (vector-set! (cdr pair) 0 x)
-            (vector-set! (cdr pair) 1 (slot-info s)))))
+            (accumulator-seed-set! a x)
+            (accumulator-info-set! a (slot-info s)))))
       (definition-collects (message-definition m))))
 
+  ;; The device that packs a component cuts the rest off, so rounding up here
+  ;; could put the total past the next component, which would then read as a
+  ;; whole turn more.
+  (define (seed-units seed info c)
+    (exact
+      (floor
+        (* (+ (- (/ (exact seed) (exact (info-scale info))) (exact (info-offset info)))
+              (exact (component-offset c)))
+           (exact (component-scale c))))))
+
   (define (accumulate! accumulators m c x)
-    (let ([a (accumulator accumulators (definition-number (message-definition m))
+    (let ([a (accumulator-for accumulators (definition-number (message-definition m))
                (component-number c))]
           [mask (- (expt 2 (component-bits c)) 1)])
-      (let ([seed (vector-ref a 0)]
-            [info (vector-ref a 1)])
+      (let ([seed (accumulator-seed a)])
         (when seed
-          (let ([units (exact (round (* (+ (scaled seed (info-scale info) (info-offset info))
-                                           (component-offset c))
-                                        (component-scale c))))])
-            (vector-set! a 0 #f)
-            (vector-set! a 2 units)
-            (vector-set! a 3 (logand units mask)))))
-      (let ([units (vector-ref a 2)])
-        (vector-set! a 2 (if units (+ units (logand (- x (vector-ref a 3)) mask)) x))
-        (vector-set! a 3 x)
-        (vector-ref a 2))))
+          (let ([units (seed-units seed (accumulator-info a) c)])
+            (accumulator-seed-set! a #f)
+            (accumulator-total-set! a units)
+            (accumulator-last-set! a (logand units mask)))))
+      (let* ([total (accumulator-total a)]
+             [total (if total (+ total (logand (- x (accumulator-last a)) mask)) x)])
+        (accumulator-total-set! a total)
+        (accumulator-last-set! a x)
+        total)))
 
   ;; A float's or a string's bytes are not the bits a component was packed
   ;; into, so they expand to nothing.
@@ -359,13 +382,21 @@
                      (if big? (endianness big) (endianness little))
                      width)))))])))
 
+  (define-record-type expansion
+    (nongenerative)
+    (sealed #t)
+    (fields number info (mutable value)))
+
+  (define (expansion-of number expansions)
+    (find (lambda (e) (fx= (expansion-number e) number)) expansions))
+
   ;; A field the file itself gives a value is not written over: the file's is
   ;; at least as precise as what a component holds.
   (define (expand-components m accumulators)
     (define definition (message-definition m))
     (define out '())
     (define (add! number info value)
-      (set! out (cons (cons* number info value) out)))
+      (set! out (cons (make-expansion number info value) out)))
     (define (components! components n width)
       (let loop ([components components] [position 0])
         (when (and (pair? components) (fx< position width))
@@ -384,12 +415,12 @@
         (unless (and direct (slot-raw m direct))
           (cond
             [(info-array? info)
-             (let ([entry (assv number out)]
+             (let ([e (expansion-of number out)]
                    [value (if (eqv? (info-scale info) 1) value (inexact value))])
-               (if entry
-                   (set-cdr! (cdr entry) (cons value (cddr entry)))
+               (if e
+                   (expansion-value-set! e (cons value (expansion-value e)))
                    (add! number info (list value))))]
-            [(not (assv number out))
+            [(not (expansion-of number out))
              (let ([raw (exact (round (* (+ value (info-offset info)) (info-scale info))))]
                    [reading (select m info)])
                (add! number reading
@@ -410,11 +441,11 @@
               (components! components n width)))))
       (definition-expandable definition))
     (for-each
-      (lambda (entry)
-        (when (info-array? (cadr entry))
+      (lambda (e)
+        (when (info-array? (expansion-info e))
           ;; fit-ref hands the cached vector itself to callers.
-          (set-cdr! (cdr entry)
-            (vector->immutable-vector (list->vector (reverse (cddr entry)))))))
+          (expansion-value-set! e
+            (vector->immutable-vector (list->vector (reverse (expansion-value e)))))))
       out)
     (reverse! out))
 
@@ -546,37 +577,56 @@
        (check-field-number who key)
        (values key #f)]))
 
+  (define (field-value m number subfield)
+    (define (wanted? reading)
+      (or (not subfield) (and reading (eq? (info-name reading) subfield))))
+    (let* ([slot (and number (definition-slot (message-definition m) number))]
+           [raw (cond
+                  [(and slot (slot-raw m slot))]
+                  [(eqv? number 253) (message-timestamp-raw m)]
+                  [else #f])]
+           [info (cond
+                   [slot (slot-info slot)]
+                   [number (message-info m number)]
+                   [else #f])]
+           [reading (and raw info (select m info))])
+      (cond
+        [raw
+         (cond
+           [(not (wanted? reading)) (values #f #f)]
+           [reading (let ([value (convert reading raw)])
+                      (values (and value reading) value))]
+           ;; A message the table gives no field 253 still holds a time there.
+           [(eqv? number 253) (values #f (if (fixnum? raw) (date raw) raw))]
+           [else (values #f raw)])]
+        [(and number (memv number (definition-produces (message-definition m)))
+              (expansion-of number (expansions m)))
+         => (lambda (e)
+              (if (wanted? (expansion-info e))
+                  (values (expansion-info e) (expansion-value e))
+                  (values #f #f)))]
+        [else (values #f #f)])))
+
   (define (lookup who m key)
     (check-message who m)
-    (let-values ([(number subfield) (resolve who m key)])
-      (define (wanted? reading)
-        (or (not subfield) (and reading (eq? (info-name reading) subfield))))
-      (let* ([slot (and number (definition-slot (message-definition m) number))]
-             [raw (cond
-                    [(and slot (slot-raw m slot))]
-                    [(eqv? number 253) (message-timestamp-raw m)]
-                    [else #f])]
-             [info (cond
-                     [slot (slot-info slot)]
-                     [number (message-info m number)]
-                     [else #f])]
-             [reading (and raw info (select m info))])
-        (cond
-          [raw
-           (cond
-             [(not (wanted? reading)) (values #f #f)]
-             [reading (let ([value (convert reading raw)])
-                        (values (and value reading) value))]
-             ;; Field 253 is the timestamp in every message.
-             [(eqv? number 253) (values #f (if (fixnum? raw) (date raw) raw))]
-             [else (values #f raw)])]
-          [(and number (memv number (definition-produces (message-definition m)))
-                (assv number (expansions m)))
-           => (lambda (entry)
-                (if (wanted? (cadr entry))
-                    (values (cadr entry) (cddr entry))
-                    (values #f #f)))]
-          [else (values #f #f)]))))
+    (let*-values ([(number subfield) (resolve who m key)]
+                  [(reading value) (field-value m number subfield)])
+      ;; set and course_point give the name timestamp to another field, but
+      ;; a file may hold 253 alone, as a compressed header does.
+      (if (and (not value) (eq? key 'timestamp) (not (eqv? number 253)))
+          (field-value m 253 #f)
+          (values reading value))))
+
+  ;; One name never stands for two fields: where another field is the
+  ;; timestamp, 253 keeps its number.
+  (define (timestamp-name m)
+    (let*-values ([(type) (definition-type (message-definition m))]
+                  [(ref) (and type (message-type-name-ref type 'timestamp))]
+                  [(reading value)
+                   (if (and ref (not (eqv? (car ref) 253)))
+                       (field-value m (car ref) #f)
+                       (values #f #f))])
+      (if value 253 'timestamp)))
 
   (define (fit-ref m key)
     (let-values ([(reading value) (lookup 'fit-ref m key)])
@@ -594,12 +644,12 @@
            [expanded
             (if (null? (definition-produces definition))
                 '()
-                (map (lambda (entry) (cons (info-name (cadr entry)) (cddr entry)))
+                (map (lambda (e) (cons (info-name (expansion-info e)) (expansion-value e)))
                   (expansions m)))])
       (let loop ([i (fx- (vector-length slots) 1)] [out expanded])
         (if (fx< i 0)
             (if timestamp
-                (cons (cons 'timestamp (date timestamp)) out)
+                (cons (cons (timestamp-name m) (date timestamp)) out)
                 out)
             (let* ([s (vector-ref slots i)]
                    [raw (slot-raw m s)]
@@ -613,7 +663,7 @@
                               (cons (cons (info-name reading) value) out)
                               out))]
                   [(eqv? (slot-number s) 253)
-                   (cons (cons 'timestamp (if (fixnum? raw) (date raw) raw)) out)]
+                   (cons (cons (timestamp-name m) (if (fixnum? raw) (date raw) raw)) out)]
                   [else (cons (cons (slot-number s) raw) out)])))))))
 
   (define (fit-developer-fields m)

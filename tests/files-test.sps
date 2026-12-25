@@ -97,7 +97,7 @@
     (let ([first (fit-file (records (definition 0 20 '((253 uint32)))
                                     (data 0 (pack #f '(uint32 1000000000)))))]
           [second (fit-file (records (definition 0 20 '()) (compressed 0 3)))])
-      (check-equal? (+ (bytevector-length first) 14 6) (offset (append-bytes first second))))))
+      (check-equal? #f (fit-raw-ref (cadr (message-list (append-bytes first second))) 253)))))
 
 (test "bytes after a file that are not another one"
   (let ([bv (fit-file records-of-one)])
@@ -170,8 +170,19 @@
 (define (records-offset . parts)
   (- (offset (fit-file (apply records parts))) 14))
 
-(test "a compressed header with no timestamp before it"
-  (check-equal? 6 (records-offset (definition 0 20 '()) (compressed 0 0))))
+(test "a compressed header with no timestamp before it gives a message without one"
+  (let ([messages (read-one (definition 0 20 '((3 uint8)))
+                            (compressed 0 3 70)
+                            (compressed 0 9 71)
+                            (definition 1 20 '((253 uint32)))
+                            (data 1 (pack #f '(uint32 1000000000)))
+                            (compressed 0 3 72))])
+    (check-equal? '((heart-rate . 70)) (fit-fields (car messages)))
+    (check-equal? '((3 . 70)) (fit-raw-fields (car messages)))
+    (check-equal? #f (fit-ref (car messages) 'timestamp))
+    (check-equal? #f (fit-raw-type (car messages) 253))
+    (check-equal? '((heart-rate . 71)) (fit-fields (cadr messages)))
+    (check-equal? 1000000003 (fit-raw-ref (cadddr messages) 253))))
 
 (test "a data message of a local type never defined"
   (check-equal? 0 (records-offset (data 2 0)))

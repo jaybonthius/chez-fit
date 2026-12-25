@@ -143,14 +143,13 @@
                                        (endianness big)
                                        (endianness little)))])
                           (and (not (eqv? x #xffffffff)) x))))]
+                ;; With no full time before it, the header's five bits say
+                ;; nothing; the message's values are sound without one.
                 [compressed
-                 (and time-offset
-                      (begin
-                        (unless last-timestamp
-                          (broken at "a compressed timestamp header with no timestamp before it"))
-                        (logand (+ last-timestamp
-                                   (fxand (fx- time-offset (fxand last-timestamp 31)) 31))
-                                #xffffffff)))])
+                 (and time-offset last-timestamp
+                      (logand (+ last-timestamp
+                                 (fxand (fx- time-offset (fxand last-timestamp 31)) 31))
+                              #xffffffff))])
             (cond
               [explicit (set! last-timestamp explicit)]
               [compressed (set! last-timestamp compressed)])
@@ -218,7 +217,6 @@
         (broken end "CRC mismatch"))
       (values records end)))
 
-  ;; proc takes the accumulator first, as R6RS's fold-left does.
   (define (fit-fold proc seed bytes)
     (unless (procedure? proc)
       (assertion-violation 'fit-fold "not a procedure" proc))

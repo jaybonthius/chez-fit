@@ -91,6 +91,46 @@
     (check-equal? '((timestamp . 1631065600)) (fit-fields m))
     (check-equal? 1000000000 (fit-raw-ref m 253))))
 
+(test "booleans are the symbols false and true"
+  (check-equal? 'false (fit-ref (message 2 '(36 enum 0)) 'activity-tracker-enabled))
+  (check-equal? 'true (fit-ref (message 2 '(36 enum 1)) 'activity-tracker-enabled))
+  (check-equal? '() (fit-fields (message 2 '(36 enum 255))))
+  (check-equal? 'false (fit-ref (message 32 '(8 enum 0)) 'favorite)))
+
+;; set and course_point give the name timestamp to field 254 and field 1.
+(test "timestamp is field 253 where the field the profile gives the name is absent"
+  (for-each
+    (lambda (global own)
+      (let ([m (message global '(253 uint32 1000000000))])
+        (check-equal? 1631065600 (fit-ref m 'timestamp))
+        (check-equal? '((timestamp . 1631065600)) (fit-fields m)))
+      (let ([m (message global '(253 uint32 1000000000) (list own 'uint32 #xffffffff))])
+        (check-equal? 1631065600 (fit-ref m 'timestamp))
+        (check-equal? '((timestamp . 1631065600)) (fit-fields m))))
+    '(225 32)
+    '(254 1)))
+
+(test "where both are there, timestamp is the profile's field and 253 keeps its number"
+  (for-each
+    (lambda (global own)
+      (let ([m (message global '(253 uint32 1000000000) (list own 'uint32 1000000100))])
+        (check-equal? 1631065700 (fit-ref m 'timestamp))
+        (check-equal? 1631065600 (fit-ref m 253))
+        (check-equal? '((253 . 1631065600) (timestamp . 1631065700)) (fit-fields m))))
+    '(225 32)
+    '(254 1)))
+
+(test "a compressed header's time is found by name in a set message"
+  (let ([messages (read-one (definition 0 20 '((253 uint32)))
+                            (data 0 (pack #f '(uint32 1000000000)))
+                            (definition 1 225 '((254 uint32)))
+                            (compressed 1 2 (pack #f '(uint32 #xffffffff)))
+                            (compressed 1 3 (pack #f '(uint32 1000000100))))])
+    (check-equal? 1631065602 (fit-ref (cadr messages) 'timestamp))
+    (check-equal? '((timestamp . 1631065602)) (fit-fields (cadr messages)))
+    (check-equal? 1631065700 (fit-ref (caddr messages) 'timestamp))
+    (check-equal? '((253 . 1631065603) (timestamp . 1631065700)) (fit-fields (caddr messages)))))
+
 (test "a subfield is chosen by the field it refers to"
   (let ([m (message 21 '(0 enum 0) '(3 uint32 1))])   ; event: timer
     (check-equal? 'timer (fit-ref m 'event))

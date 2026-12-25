@@ -1,6 +1,4 @@
 #!chezscheme
-;; Builds FIT files byte by byte, so a test says exactly what a file holds,
-;; including what a well-behaved writer never writes.
 (library (encoder)
   (export definition data compressed pack fit-file records crc message-list read-one)
   (import (chezscheme) (fit))
@@ -106,7 +104,6 @@
   (define (records . parts)
     (bytes parts))
 
-  ;; A whole FIT file around its records. header is 14, 12, or 14-no-crc.
   (define fit-file
     (case-lambda
       [(body) (fit-file body 14)]

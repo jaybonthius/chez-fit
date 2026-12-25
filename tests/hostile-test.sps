@@ -73,7 +73,6 @@
       (do ([i 0 (+ i 1)]) ((= i (bytevector-length body)))
         (bytevector-u8-set! body i (random 256)))
       (check (reads-or-refuses (seal body)))
-      ;; And after good definitions.
       (check (reads-or-refuses (seal (concatenate sample body)))))))
 
 (test "random bytes as a whole file"

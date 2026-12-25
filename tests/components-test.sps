@@ -28,6 +28,11 @@
     (check-equal? 3.0 (fit-ref m 'enhanced-speed))
     (check-equal? '((speed . 2.5) (enhanced-speed . 3.0)) (fit-fields m))))
 
+(test "a field given twice expands from the first"
+  (let ([m (message 20 '((6 uint16) (3 uint8) (6 uint16))
+             (pack #f '(uint16 2500) '(uint8 1) '(uint16 3000)))])
+    (check-equal? 2.5 (fit-ref m 'enhanced-speed))))
+
 (test "a field the file holds but leaves invalid is filled"
   (let ([m (message 20 '((6 uint16) (73 uint32)) (pack #f '(uint16 2500) '(uint32 #xffffffff)))])
     (check-equal? 2.5 (fit-ref m 'enhanced-speed))
@@ -88,6 +93,15 @@
                             (data 0 (pack #f '(uint32 500000)))
                             (data 1 (speed+distance 100 2192)))])
     (check-equal? '(1000.0 1001.0 1002.0 5000.0 5001.0) (field-of 'distance messages))))
+
+(test "a total does not jump a turn when the full value falls between two counts"
+  ;; 1000.04 m is 16000.64 sixteenths, which the device that wrote 16000 cut off.
+  (let ([messages (read-one (definition 0 20 '((5 uint32)))
+                            (data 0 (pack #f '(uint32 100004)))
+                            (definition 1 20 '((8 byte 3)))
+                            (data 1 (speed+distance 100 (mod 16000 4096)))
+                            (data 1 (speed+distance 100 (mod 16016 4096))))])
+    (check-equal? '(1000.04 1000.0 1001.0) (field-of 'distance messages))))
 
 (test "cycles add up to total cycles"
   (let ([messages (read-one (definition 0 20 '((18 uint8)))

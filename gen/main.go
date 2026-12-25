@@ -1,5 +1,3 @@
-// Command gen writes src/fit/tables.sls from the profile that
-// github.com/muktihari/fit ships.
 package main
 
 import (
@@ -71,6 +69,8 @@ func values[T named](list []T) []enumValue {
 // or in numeric.
 func enums() map[string][]enumValue {
 	return map[string][]enumValue{
+		// A number would not do: 0 is true in Scheme.
+		"bool":                       {{uint64(typedef.BoolFalse), "false"}, {uint64(typedef.BoolTrue), "true"}},
 		"activity":                   values(typedef.ListActivity()),
 		"activity_level":             values(typedef.ListActivityLevel()),
 		"activity_subtype":           values(typedef.ListActivitySubtype()),
@@ -156,9 +156,8 @@ func baseTypes() []enumValue {
 	return out
 }
 
-// Types whose values are numbers, flags or times.
 var numeric = map[string]bool{
-	"bool": true, "byte": true, "enum": true, "float32": true, "float64": true,
+	"byte": true, "enum": true, "float32": true, "float64": true,
 	"sint8": true, "sint16": true, "sint32": true, "sint64": true, "string": true,
 	"uint8": true, "uint8z": true, "uint16": true, "uint16z": true,
 	"uint32": true, "uint32z": true, "uint64": true, "uint64z": true,
@@ -302,8 +301,6 @@ func main() {
 	fmt.Printf(header, profile.Version)
 	fmt.Print("\n(library (fit tables)\n  (export message-table type-table)\n  (import (chezscheme))\n\n")
 
-	// (number name field ...), a field being
-	// #(number name type array? scale offset units components subfields).
 	fmt.Print("(define message-table\n  '(")
 	for _, num := range messages {
 		mesg := factory.StandardFactory().CreateMesg(num)
@@ -327,7 +324,6 @@ func main() {
 	}
 	fmt.Print("))\n\n")
 
-	// (type (value . name) ...)
 	names := make([]string, 0, len(used))
 	for name := range used {
 		names = append(names, name)

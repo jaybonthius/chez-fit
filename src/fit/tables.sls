@@ -931,6 +931,8 @@
     (28 . right-arm) (29 . right-shoulder) (30 . right-bicep) (31 . right-tricep)
     (32 . right-brachioradialis) (33 . right-forearm-extensors) (34 . neck) (35 . throat)
     (36 . waist-mid-back) (37 . waist-front) (38 . waist-left) (39 . waist-right))
+   (bool
+    (0 . false) (1 . true))
    (comm-timeout-type
     (0 . wildcard-pairing-timeout) (1 . pairing-timeout) (2 . connection-lost) (3 . connection-timeout))
    (course-point
