@@ -6,8 +6,7 @@
     info-number info-name info-type info-array? info-scale info-offset info-units
     info-components info-subfields info-references info-names info-date?
 
-    component-number component-bits component-scale component-offset component-accumulate?
-)
+    component-number component-bits component-scale component-offset component-accumulate?)
   (import (chezscheme) (fit tables))
 
   (define-record-type component
