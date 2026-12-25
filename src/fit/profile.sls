@@ -16,21 +16,17 @@
     (sealed #t)
     (fields number bits scale offset accumulate?))
 
-  ;; A field's reading, or one of the readings a subfield gives it.
+  ;; A subfield is an info too, so one code path reads both.
   (define-record-type info
     (nongenerative)
     (sealed #t)
     (fields number name type array? scale offset units components
-            subfields          ; readings to choose from, in order
-            references))       ; ((field-number . value) ...) that choose this one
+            subfields references))
 
   (define-record-type message-type
     (nongenerative)
     (sealed #t)
-    (fields name
-            by-number          ; number -> info
-            by-name            ; name -> (number . subfield-name-or-#f)
-            targets))          ; numbers of the fields that components accumulate into
+    (fields name by-number by-name targets))
 
   (define (table->component c)
     (apply make-component (vector->list c)))
@@ -101,6 +97,5 @@
   (define (message-type-name-ref type name)
     (hashtable-ref (message-type-by-name type) name #f))
 
-  ;; The value -> symbol table of a type whose values are names, or #f.
   (define (type-names type)
     (hashtable-ref types type #f)))

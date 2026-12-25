@@ -1,7 +1,6 @@
 #!chezscheme
 (import (chezscheme) (test) (encoder) (fit))
 
-;; A field_description message: local type 1.
 (define describe
   (definition 1 206 '((0 uint8) (1 uint8) (2 uint8) (3 string 8) (6 uint8) (7 sint8) (8 string 4)
                       (14 uint16) (15 uint8))))
@@ -17,7 +16,6 @@
         (fit-developer-field-base-type d) (fit-developer-field-raw-value d)
         (fit-developer-field-value d)))
 
-;; The developer fields of each record message among the records.
 (define (developer-views . parts)
   (map (lambda (m) (map view (fit-developer-fields m)))
     (filter (lambda (m) (eqv? (fit-message-number m) 20))

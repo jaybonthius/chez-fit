@@ -29,7 +29,6 @@
              (make-message-condition message)
              (make-irritants-condition irritants))))
 
-  ;; CRC-16/ARC, as the FIT protocol uses.
   (define crc-table
     (let ([table (make-fxvector 256)])
       (do ([i 0 (fx+ i 1)])
@@ -50,8 +49,6 @@
   (define (u16 bytes pos big?)
     (bytevector-u16-ref bytes pos (if big? (endianness big) (endianness little))))
 
-  ;; The definition message at pos, and the position after it. end is where
-  ;; the records end.
   (define (read-definition bytes pos end developer? accumulators)
     (define (need stop)
       (when (fx> stop end)
@@ -100,7 +97,6 @@
                                         developers))))
                               (finish developers stop))))))))))))
 
-  ;; The records of one FIT file, from pos to end.
   (define (read-records proc seed bytes pos end)
     (define definitions (make-vector 16 #f))
     (define last-timestamp #f)
@@ -108,8 +104,8 @@
     (define descriptions (make-eqv-hashtable))
     (define generation 1)
 
-    ;; The descriptions of a definition's developer fields as they stand,
-    ;; looked up again only after a new field_description.
+    ;; Looked up again only after a new field_description, so a file that has
+    ;; many developer fields does not look each up in every record.
     (define (developer-descriptions definition)
       (unless (eqv? (definition-generation definition) generation)
         (definition-descriptions-set! definition
@@ -188,8 +184,8 @@
                (let-values ([(acc after) (data acc pos (fxand header 15) #f)])
                  (loop acc after))])))))
 
-  ;; Checks the header and both CRCs of the FIT file that starts at pos, and
-  ;; returns where its records start and end.
+  ;; The file's CRC is checked before its records are read, so that no
+  ;; message of a damaged file reaches the caller.
   (define (read-header bytes pos)
     (define length (bytevector-length bytes))
     (define (truncated)
@@ -220,9 +216,7 @@
         (broken end "CRC mismatch"))
       (values records end)))
 
-  ;; Calls (proc accumulator message) on every data message of every FIT file
-  ;; chained in bytes, in order, and returns the last accumulator. Each FIT
-  ;; file's CRCs are checked before any of its messages is delivered.
+  ;; proc takes the accumulator first, as R6RS's fold-left does.
   (define (fit-fold proc seed bytes)
     (unless (procedure? proc)
       (assertion-violation 'fit-fold "not a procedure" proc))

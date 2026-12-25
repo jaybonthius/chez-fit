@@ -1,7 +1,6 @@
 #!chezscheme
 (import (chezscheme) (test) (encoder) (fit))
 
-;; The raw value of one field of a type, written as given, in a byte order.
 (define (raw type value big?)
   (let ([count (cond
                  [(eq? type 'string) (car value)]

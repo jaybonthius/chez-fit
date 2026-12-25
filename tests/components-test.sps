@@ -128,3 +128,13 @@
   (let ([m (car (read-one (definition 0 20 '((6 uint16)) '() #t)
                           (data 0 (pack #t '(uint16 2500)))))])
     (check-equal? 2.5 (fit-ref m 'enhanced-speed))))
+
+(test "a full value no count of units can hold does not start a total"
+  (for-each
+    (lambda (distance)
+      (let ([messages (read-one (definition 0 20 '((5 float64)))
+                                (data 0 (pack #f (list 'float64 distance)))
+                                (definition 1 20 '((8 byte 3)))
+                                (data 1 (speed+distance 100 160)))])
+        (check-equal? 10.0 (fit-ref (cadr messages) 'distance))))
+    (list 1e300 +inf.0 +nan.0)))

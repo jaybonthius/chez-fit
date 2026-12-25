@@ -9,7 +9,6 @@
   (call-with-bytevector-output-port
     (lambda (port) (do ([i 0 (+ i 1)]) ((= i n)) (put-bytevector port part)))))
 
-;; Reads everything a message can give.
 (define (read-all bv)
   (fit-fold
     (lambda (count m)
@@ -22,7 +21,6 @@
       (+ count 1))
     0 bv))
 
-;; A file with every kind of record.
 (define sample
   (records
     (definition 0 0 '((0 enum) (1 uint16) (4 uint32) (8 string 6)))

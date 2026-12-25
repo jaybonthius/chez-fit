@@ -1,6 +1,4 @@
 #!chezscheme
-;; Compares (fit) with what a reference decoder wrote on standard input, as
-;; tests/reference/ does.
 (import (chezscheme) (fit) (fit profile))
 
 (define differences (make-hashtable equal-hash equal?))
@@ -79,15 +77,15 @@
           ours theirs)
         (differ! file 'raw-fields (fit-message-number m) #f (map car ours) (map car theirs)))))
 
-;; The ways muktihari reads a file differently on purpose are counted apart,
+;; The ways a reference reads a file differently on purpose are counted apart,
 ;; each under its reason.
 (define reasons (make-hashtable string-hash string=?))
 
 (define (explain! reason)
   (hashtable-update! reasons reason (lambda (n) (fx+ n 1)) 0))
 
-;; It writes what a component expands to over the field the file itself
-;; holds, truncating in the field's units.
+;; muktihari writes what a component expands to over the field the file
+;; itself holds, truncating in the field's units.
 (define (expansion-of-another? m number theirs reference)
   (let* ([type (message-type-of (fit-message-number m))]
          [target (and type (message-type-field type number))])
@@ -102,23 +100,23 @@
                     (same-number? theirs source (* 1.000001 (/ 1 (info-scale target)))))))
            reference))))
 
-;; It reads a field smaller than its base type as a number.
+;; muktihari reads a field smaller than its base type as a number.
 (define (short-number? ours theirs)
   (and (bytevector? ours) (fx= (bytevector-length ours) 1)
        (eqv? (bytevector-u8-ref ours 0) theirs)))
 
-;; It drops the bytes of a string that are not UTF-8, which (fit) replaces.
 ;; muktihari shapes a value by the profile, where the raw level shapes it by
 ;; how many elements the file holds.
 (define (one-element? ours theirs)
   (and (vector? theirs) (fx= (vector-length theirs) 1) (equal? ours (vector-ref theirs 0))))
 
+;; muktihari drops the bytes of a string that are not UTF-8, which (fit)
+;; replaces.
 (define (only-replacements? ours theirs)
   (let ([first (if (vector? ours) (vector-ref ours 0) ours)])
     (and (not theirs) (string? first)
          (for-all (lambda (c) (char=? c #\xfffd)) (string->list first)))))
 
-;; The number a component of some field in the profile writes.
 (define (component-target? m number)
   (let ([type (message-type-of (fit-message-number m))])
     (and type

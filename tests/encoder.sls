@@ -124,6 +124,5 @@
   (define (message-list bv)
     (reverse (fit-fold (lambda (acc m) (cons m acc)) '() bv)))
 
-  ;; The messages of one file holding these records.
   (define (read-one . parts)
     (message-list (fit-file (bytes parts)))))

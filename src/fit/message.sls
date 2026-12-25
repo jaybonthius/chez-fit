@@ -11,7 +11,6 @@
     fit-developer-field-native-message fit-developer-field-native-field
     fit-epoch fit-semicircles->degrees
 
-    ;; For (fit), which frames the records.
     base-type-count
     make-slot slot-offset
     make-developer-slot developer-slot-data-index developer-slot-number
@@ -25,9 +24,6 @@
     make-accumulators message-collect! message-expand!)
   (import (chezscheme) (fit profile))
 
-  ;;; Base types
-
-  ;; Indexed by base type number.
   (define base-names
     '#(enum sint8 uint8 sint16 uint16 sint32 uint32 string float32 float64
        uint8z uint16z uint32z byte sint64 uint64 uint64z))
@@ -40,8 +36,6 @@
   (define (base-size base)
     (vector-ref base-sizes base))
 
-  ;; One element of a base type other than string, or #f when it holds the
-  ;; type's invalid value.
   (define (read-element bytes pos base big?)
     (define-syntax unless-invalid
       (syntax-rules ()
@@ -71,8 +65,6 @@
       (bytevector-copy! bytes start out 0 (fx- end start))
       out))
 
-  ;; The NUL-terminated UTF-8 strings of a string field: #f for none, a
-  ;; string for one, a vector for several, with #f for an empty one.
   (define (read-strings bytes pos size)
     (define end (fx+ pos size))
     (define (piece start stop)
@@ -98,9 +90,8 @@
         (and (fx= (bytevector-u8-ref bytes start) value)
              (all-bytes? bytes (fx+ start 1) end value))))
 
-  ;; A field's value as the file holds it. A size that is not a multiple of
-  ;; the base type's leaves the bytes as they are, as reading them as numbers
-  ;; would be a guess.
+  ;; A size that is not a multiple of the base type's leaves the bytes as they
+  ;; are: reading them as numbers would be a guess.
   (define (read-value bytes pos size base big?)
     (let ([width (base-size base)])
       (cond
@@ -122,10 +113,6 @@
          (and (not (all-bytes? bytes pos (fx+ pos size) #xff))
               (sub-bytevector bytes pos (fx+ pos size)))])))
 
-  ;;; Definitions
-
-  ;; A field of a definition: offset counts from the start of the record's
-  ;; content.
   (define-record-type slot
     (nongenerative)
     (sealed #t)
@@ -144,14 +131,8 @@
     (sealed #t)
     (fields
       number big? slots developers size
-      type                    ; the message type the profile gives, or #f
-      timestamp               ; the slot that holds a uint32 field 253, or #f
-      collects                ; (slot . accumulator) for fields components add to
-      expandable              ; slots that may hold components
-      produces                ; field numbers those components may write
-      accumulates?
-      (mutable generation)    ; of the field descriptions that descriptions holds
-      (mutable descriptions))
+      type timestamp collects expandable produces accumulates?
+      (mutable generation) (mutable descriptions))
     (protocol
       (lambda (new)
         (lambda (number big? slots developers accumulators)
@@ -175,8 +156,7 @@
                 (lambda (s) (slot-info-set! s (message-type-field type (slot-number s))))
                 slots))
             (let-values ([(expandable produces accumulates?) (expansion-plan type first-slots)])
-              (new number big? slots developers size
-      type                    ; the message type the profile gives, or #f
+              (new number big? slots developers size type
                 (find (lambda (s)
                         (and (eqv? (slot-number s) 253) (eqv? (slot-base s) 6) (eqv? (slot-size s) 4)))
                   first-slots)
@@ -190,8 +170,8 @@
                     '())
                 expandable produces accumulates? 0 #f)))))))
 
-  ;; What the components of a definition's fields can write, followed through
-  ;; the fields they write to, whichever subfield each record selects.
+  ;; Every subfield's components count, as which one a record selects is only
+  ;; known from its values.
   (define (expansion-plan type slots)
     (define (components-of info)
       (append (info-components info)
@@ -221,15 +201,13 @@
              (let ([s (vector-ref slots i)])
                (if (fx= (slot-number s) number) s (loop (fx+ i 1))))))))
 
-  ;;; Messages
-
   (define-record-type (message make-message fit-message?)
     (nongenerative)
     (sealed #t)
     (fields
       definition bytes start
-      (immutable timestamp message-timestamp-raw)  ; from a compressed header, or #f
-      developers                                   ; a description or #f per developer slot
+      (immutable timestamp message-timestamp-raw)
+      developers
       (mutable expansions))
     (protocol
       (lambda (new)
@@ -240,7 +218,6 @@
     (read-value (message-bytes m) (fx+ (message-start m) (slot-offset s)) (slot-size s)
       (slot-base s) (definition-big? (message-definition m))))
 
-  ;; The raw value of a field the record holds, or #f.
   (define (raw-ref m number)
     (let ([s (definition-slot (message-definition m) number)])
       (cond
@@ -251,8 +228,6 @@
   (define (message-info m number)
     (let ([type (definition-type (message-definition m))])
       (and type (message-type-field type number))))
-
-  ;;; Readings
 
   (define fit-epoch 631065600)
 
@@ -269,8 +244,8 @@
   ;; Times below #x10000000 count from the device's power-on, not from the
   ;; FIT epoch.
   (define (date x)
-    (if (and (fixnum? x) (fx>= x #x10000000))
-        (fx+ x fit-epoch)
+    (if (and (real? x) (>= x #x10000000))
+        (+ x fit-epoch)
         x))
 
   (define (convert-element info x)
@@ -281,9 +256,8 @@
        => (lambda (names) (if (fixnum? x) (hashtable-ref names x x) x))]
       [else (scaled x (info-scale info) (info-offset info))]))
 
-  ;; A raw value as its reading gives it; without one it stands. A field the
-  ;; profile gives one value is its first element, which is what Garmin's
-  ;; profile defines of a longer one.
+  ;; Devices write two elements to some fields the profile gives one value;
+  ;; only the first has the profile's meaning.
   (define (convert info raw)
     (cond
       [(not (and info raw)) raw]
@@ -302,8 +276,6 @@
       [(not (info-array? info)) (convert-element info raw)]
       [else (vector (convert-element info raw))]))
 
-  ;; The reading of a field in this record: a subfield's when a field it
-  ;; refers to has the value the subfield asks for.
   (define (select m info)
     (or (and (pair? (info-subfields info))
              (find (lambda (sub)
@@ -313,12 +285,9 @@
                (info-subfields info)))
         info))
 
-  ;;; Components
-
-  ;; The state of a field that components add to is #(seed info units last):
-  ;; seed is the raw value of the last full field and info its reading, until a
-  ;; component starts from them; units is the total in the component's own
-  ;; units, or #f before the first.
+  ;; The state of a field that components add to is #(seed info units last).
+  ;; The last full value stays raw until a component needs it, as almost no
+  ;; file has one and every record would otherwise pay for its scaling.
   (define (make-accumulators)
     (make-eqv-hashtable))
 
@@ -362,9 +331,8 @@
         (vector-set! a 3 x)
         (vector-ref a 2))))
 
-  ;; The bits of a field that its components divide, the first element
-  ;; lowest, how many there are, and whether they are one element's. A float
-  ;; or a string has no bits to divide.
+  ;; A float's or a string's bytes are not the bits a component was packed
+  ;; into, so they expand to nothing.
   (define (slot-bits m s)
     (let ([raw (slot-raw m s)]
           [base (slot-base s)]
@@ -386,8 +354,8 @@
                      (if big? (endianness big) (endianness little))
                      width)))))])))
 
-  ;; The fields the record's components write, as (number info . value). A
-  ;; field the file itself gives a value is not written over.
+  ;; A field the file itself gives a value is not written over: the file's is
+  ;; at least as precise as what a component holds.
   (define (expand-components m accumulators)
     (define definition (message-definition m))
     (define out '())
@@ -449,8 +417,8 @@
       out)
     (reverse! out))
 
-  ;; Accumulated components depend on the records before, so they are worked
-  ;; out as the record is read; the others when first asked for.
+  ;; Accumulated components depend on the records before, so they cannot wait
+  ;; until first asked for, as the others do.
   (define (message-expand! m accumulators)
     (message-expansions-set! m (expand-components m accumulators)))
 
@@ -460,15 +428,11 @@
           (message-expansions-set! m x)
           x)))
 
-  ;;; Developer fields
-
   (define-record-type description
     (nongenerative)
     (sealed #t)
     (fields name units base-type scale offset native-message native-field))
 
-  ;; The description a field_description record gives, or #f when it does not
-  ;; say which field it describes. Returns the field's key as well.
   (define (message-description m)
     (define (number field limit)
       (let ([x (raw-ref m field)])
@@ -529,8 +493,6 @@
         (and d (description-native-message d))
         (and d (description-native-field d)))))
 
-  ;;; The public readers
-
   (define (check-message who m)
     (unless (fit-message? m)
       (assertion-violation who "not a FIT message" m)))
@@ -571,8 +533,6 @@
           (cons (cons 253 timestamp) fields)
           fields)))
 
-  ;; The field number a key names in this record, and the subfield it asks
-  ;; for.
   (define (resolve who m key)
     (cond
       [(symbol? key)
@@ -586,7 +546,6 @@
        (check-field-number who key)
        (values key #f)]))
 
-  ;; The reading and value of a field, or two #f's.
   (define (lookup who m key)
     (check-message who m)
     (let-values ([(number subfield) (resolve who m key)])

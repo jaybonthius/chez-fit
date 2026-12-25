@@ -7,7 +7,6 @@
 
 (define (numbers bv) (map fit-message-number (message-list bv)))
 
-;; The offset of the condition reading bv raises, checking its shape.
 (define (offset bv)
   (guard (c [(and (fit-error? c) (error? c) (who-condition? c) (message-condition? c))
              (check-equal? 'fit-fold (condition-who c))
@@ -24,7 +23,6 @@
   (call-with-bytevector-output-port
     (lambda (port) (for-each (lambda (p) (put-bytevector port p)) parts))))
 
-;; The file with its last two bytes made the CRC of the rest again.
 (define (reseal bv)
   (let* ([n (bytevector-length bv)]
          [body (make-bytevector (- n 2))])

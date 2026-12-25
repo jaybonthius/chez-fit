@@ -36,7 +36,6 @@
 
 (define (seconds time) (+ (time-second time) (/ (time-nanosecond time) 1e9)))
 
-;; The median of five passes over every file.
 (define (measure decode)
   (let loop ([k 0] [times '()] [allocated 0])
     (if (fx= k 5)
