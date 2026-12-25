@@ -1,0 +1,243 @@
+#!chezscheme
+;; Compares (fit) with what a reference decoder wrote on standard input, as
+;; tests/reference/ does.
+(import (chezscheme) (fit) (fit profile))
+
+(define differences (make-hashtable equal-hash equal?))
+(define files 0)
+(define messages 0)
+(define field-count 0)
+
+(define (differ! file kind number field ours theirs)
+  (let ([key (list kind number field)])
+    (hashtable-update! differences key
+      (lambda (entry) (cons* (fx+ (car entry) 1) (cdr entry)))
+      (list 0 file ours theirs))))
+
+(define (decode file)
+  (guard (c [(fit-error? c) (condition-message c)])
+    (reverse!
+      (fit-fold (lambda (acc m) (cons m acc)) '()
+        (call-with-port (open-file-input-port file) get-bytevector-all)))))
+
+(define (same-number? a b tolerance)
+  (or (and (nan? a) (nan? b))
+      (= a b)
+      (<= (abs (- a b)) tolerance)))
+
+(define (field-info m name)
+  (let* ([type (message-type-of (fit-message-number m))]
+         [ref (and type (symbol? name) (message-type-name-ref type name))]
+         [info (and ref (message-type-field type (car ref)))])
+    (cond
+      [(not info) #f]
+      [(cdr ref) (find (lambda (s) (eq? (info-name s) (cdr ref))) (info-subfields info))]
+      [else info])))
+
+(define (same-value? ours theirs info tolerance)
+  (cond
+    [(number? ours)
+     (and (number? theirs)
+          (or (same-number? ours theirs (max tolerance (* 1e-9 (abs ours))))
+              ;; A date: the reference leaves it in FIT seconds.
+              (and (= (- ours theirs) fit-epoch) (>= theirs #x10000000))))]
+    [(symbol? ours)
+     (and (integer? theirs) info
+          (eq? ours (hashtable-ref (type-names (info-type info)) theirs #f)))]
+    [(vector? ours)
+     (and (vector? theirs)
+          (fx= (vector-length ours) (vector-length theirs))
+          (for-all (lambda (a b) (if a (same-value? a b info tolerance) (not b)))
+            (vector->list ours) (vector->list theirs)))]
+    ;; fitdecode gives a byte field as a list of numbers.
+    [(and (bytevector? ours) (vector? theirs))
+     (equal? (bytevector->u8-list ours) (vector->list theirs))]
+    [else (equal? ours theirs)]))
+
+(define (by-number entries)
+  (list-sort (lambda (a b) (fx< (car a) (car b))) entries))
+
+(define (compare-raw! file m reference)
+  (let ([ours (by-number (fit-raw-fields m))]
+        [theirs (by-number
+                  (map (lambda (f) (cons (vector-ref f 0) (vector-ref f 2)))
+                    (filter (lambda (f) (not (vector-ref f 4))) reference)))])
+    (if (equal? (map car ours) (map car theirs))
+        (for-each
+          (lambda (a b)
+            (let ([x (cdr a)] [y (cdr b)])
+              (unless (or (equal? x y)
+                          (and (bytevector? x) (vector? y)
+                               (equal? (bytevector->u8-list x) (vector->list y)))
+                          (and (number? x) (number? y) (same-number? x y 0))
+                          (and (vector? x) (vector? y) (fx= (vector-length x) (vector-length y))
+                               (for-all (lambda (i j) (or (equal? i j) (and i j (= i j))))
+                                 (vector->list x) (vector->list y))))
+                (let ([f (find (lambda (f) (eqv? (vector-ref f 0) (car a))) reference)])
+                  (unless (known? m (car a) x (vector-ref f 3) y reference)
+                    (differ! file 'raw (fit-message-number m) (car a) x y))))))
+          ours theirs)
+        (differ! file 'raw-fields (fit-message-number m) #f (map car ours) (map car theirs)))))
+
+;; The ways muktihari reads a file differently on purpose are counted apart,
+;; each under its reason.
+(define reasons (make-hashtable string-hash string=?))
+
+(define (explain! reason)
+  (hashtable-update! reasons reason (lambda (n) (fx+ n 1)) 0))
+
+;; It writes what a component expands to over the field the file itself
+;; holds, truncating in the field's units.
+(define (expansion-of-another? m number theirs reference)
+  (let* ([type (message-type-of (fit-message-number m))]
+         [target (and type (message-type-field type number))])
+    (and target (real? theirs)
+         (exists
+           (lambda (f)
+             (let ([info (message-type-field type (vector-ref f 0))]
+                   [source (vector-ref f 3)])
+               (and info (real? source)
+                    (exists (lambda (c) (eqv? (component-number c) number))
+                      (info-components info))
+                    (same-number? theirs source (* 1.000001 (/ 1 (info-scale target)))))))
+           reference))))
+
+;; It reads a field smaller than its base type as a number.
+(define (short-number? ours theirs)
+  (and (bytevector? ours) (fx= (bytevector-length ours) 1)
+       (eqv? (bytevector-u8-ref ours 0) theirs)))
+
+;; It drops the bytes of a string that are not UTF-8, which (fit) replaces.
+(define (only-replacements? ours theirs)
+  (let ([first (if (vector? ours) (vector-ref ours 0) ours)])
+    (and (not theirs) (string? first)
+         (for-all (lambda (c) (char=? c #\xfffd)) (string->list first)))))
+
+(define (known? m number ours theirs raw-theirs reference)
+  (cond
+    [(expansion-of-another? m number theirs reference)
+     (explain! "the reference writes a component over the file's own field") #t]
+    [(and (symbol? ours) (vector? theirs) (fx= (vector-length theirs) 1))
+     (explain! "the reference reads a field shorter than its type as bytes") #t]
+    [(short-number? ours raw-theirs)
+     (explain! "the reference reads a field shorter than its type as a number") #t]
+    [(and (vector? ours) (string? raw-theirs) (equal? (vector-ref ours 0) raw-theirs))
+     (explain! "the reference reads only the first string of a field the profile gives one") #t]
+    [(only-replacements? ours raw-theirs)
+     (explain! "the reference drops a string's bytes that are not UTF-8") #t]
+    [else #f]))
+
+;; Every field the reference gives a value must be in fit-fields with the
+;; same name and value, and no other.
+(define (compare-named! file m all)
+  (let loop ([reference (filter (lambda (f) (vector-ref f 3)) all)]
+             [ours (fit-fields m)])
+    (if (null? reference)
+        (for-each
+          (lambda (entry)
+            (if (only-replacements? (cdr entry) #f)
+                (explain! "the reference drops a string's bytes that are not UTF-8")
+                (differ! file 'extra (fit-message-number m) (car entry) (cdr entry) #f)))
+          ours)
+        (let* ([f (car reference)]
+               [number (vector-ref f 0)]
+               [id (vector-ref f 1)]
+               [theirs (vector-ref f 3)]
+               [key (cond
+                      [(string? id) (string->symbol id)]
+                      [(eqv? id 253) 'timestamp]
+                      [else id])]
+               [entry (assv key ours)])
+          (set! field-count (fx+ field-count 1))
+          (if (not entry)
+              (begin
+                ;; fitdecode lists what a component expands to beside the
+                ;; field the file holds; (fit) has the file's alone.
+                (if (exists (lambda (g)
+                              (and (not (eq? g f)) (eqv? (vector-ref g 0) number) (vector-ref g 3)
+                                   (or (vector-ref f 4) (vector-ref g 4))))
+                      all)
+                    (explain! "the reference lists a component beside the file's own field")
+                    (differ! file 'missing (fit-message-number m) key #f theirs))
+                (loop (cdr reference) ours))
+              (let* ([info (field-info m key)]
+                     ;; The reference truncates what a component expands to.
+                     [tolerance (if (and (vector-ref f 4) info)
+                                    (/ 1.0 (info-scale info))
+                                    0)])
+                (cond
+                  [(same-value? (cdr entry) theirs info tolerance)]
+                  [(known? m number (cdr entry) theirs (vector-ref f 2) all)]
+                  [else (differ! file 'value (fit-message-number m) key (cdr entry) theirs)])
+                (loop (cdr reference) (remq entry ours))))))))
+
+(define (compare-developers! file m reference)
+  (let ([ours (fit-developer-fields m)])
+    (for-each
+      (lambda (f)
+        (let ([d (find (lambda (d)
+                         (and (eqv? (fit-developer-field-data-index d) (vector-ref f 0))
+                              (eqv? (fit-developer-field-number d) (vector-ref f 1))))
+                   ours)])
+          (set! field-count (fx+ field-count 1))
+          (cond
+            [(not d)
+             (when (vector-ref f 2)
+               (differ! file 'developer-missing (fit-message-number m) (vector-ref f 1) #f (vector-ref f 2)))]
+            [else
+             (let ([x (fit-developer-field-raw-value d)] [y (vector-ref f 2)])
+               (unless (or (equal? x y)
+                          (and (bytevector? x) (vector? y)
+                               (equal? (bytevector->u8-list x) (vector->list y))) (and (number? x) (number? y) (same-number? x y 0)))
+                 (differ! file 'developer (fit-message-number m) (vector-ref f 1) x y)))])))
+      reference)
+    (unless (fx>= (length reference) (length ours))
+      (differ! file 'developer-extra (fit-message-number m) #f (length ours) (length reference)))))
+
+(let loop ([file #f] [queue '()])
+  (define (finish!)
+    (when (pair? queue)
+      (differ! file 'count #f #f (length queue) 0)))
+  (let ([datum (read)])
+    (cond
+      [(eof-object? datum) (finish!)]
+      [(eq? (car datum) 'file)
+       (finish!)
+       (set! files (fx+ files 1))
+       (let ([decoded (decode (cadr datum))])
+         (cond
+           [(string? decoded)
+            (differ! (cadr datum) 'we-failed #f #f decoded #f)
+            (loop (cadr datum) '())]
+           [else (loop (cadr datum) decoded)]))]
+      [(eq? (car datum) 'failed)
+       (differ! file 'reference-failed #f #f #f (cadr datum))
+       (loop file '())]
+      [(null? queue)
+       (differ! file 'count #f #f 0 1)
+       (loop file queue)]
+      [else
+       (let ([m (car queue)])
+         (set! messages (fx+ messages 1))
+         (cond
+           [(eqv? (fit-message-number m) (car datum))
+            (compare-raw! file m (cadr datum))
+            (compare-named! file m (cadr datum))
+            (compare-developers! file m (caddr datum))
+            (loop file (cdr queue))]
+           [else
+            (differ! file 'order #f #f (fit-message-number m) (car datum))
+            (loop file '())]))])))
+
+(printf "~a files, ~a messages, ~a fields compared\n" files messages field-count)
+(vector-for-each
+  (lambda (reason)
+    (printf "~a values differ because ~a\n" (hashtable-ref reasons reason 0) reason))
+  (hashtable-keys reasons))
+(let-values ([(keys entries) (hashtable-entries differences)])
+  (vector-for-each
+    (lambda (key entry)
+      (apply printf "~a message ~a field ~a: ~a times" (append key (list (car entry))))
+      (apply printf ", first in ~a, ours ~s, reference ~s\n" (cdr entry)))
+    keys entries)
+  (exit (if (fx= (vector-length keys) 0) 0 1)))

@@ -72,21 +72,25 @@
       out))
 
   ;; The NUL-terminated UTF-8 strings of a string field: #f for none, a
-  ;; string for one, a vector for several.
+  ;; string for one, a vector for several, with #f for an empty one.
   (define (read-strings bytes pos size)
     (define end (fx+ pos size))
     (define (piece start stop)
-      (utf8->string (sub-bytevector bytes start stop)))
+      (and (fx< start stop) (utf8->string (sub-bytevector bytes start stop))))
+    (define (without-padding pieces)
+      (if (and (pair? pieces) (not (car pieces)))
+          (without-padding (cdr pieces))
+          (reverse pieces)))
     (let loop ([i pos] [start pos] [found '()])
       (cond
         [(fx= i end)
-         (let ([found (if (fx< start i) (cons (piece start i) found) found)])
+         (let ([pieces (without-padding (cons (piece start i) found))])
            (cond
-             [(null? found) #f]
-             [(null? (cdr found)) (car found)]
-             [else (list->vector (reverse found))]))]
+             [(null? pieces) #f]
+             [(null? (cdr pieces)) (car pieces)]
+             [else (list->vector pieces)]))]
         [(fx= (bytevector-u8-ref bytes i) 0)
-         (loop (fx+ i 1) (fx+ i 1) (if (fx< start i) (cons (piece start i) found) found))]
+         (loop (fx+ i 1) (fx+ i 1) (cons (piece start i) found))]
         [else (loop (fx+ i 1) start found)])))
 
   (define (all-bytes? bytes start end value)
@@ -101,10 +105,10 @@
     (let ([width (base-size base)])
       (cond
         [(fx= base string-base) (read-strings bytes pos size)]
-        [(fx= size width) (read-element bytes pos base big?)]
         [(fx= base byte-base)
          (and (not (all-bytes? bytes pos (fx+ pos size) #xff))
               (sub-bytevector bytes pos (fx+ pos size)))]
+        [(fx= size width) (read-element bytes pos base big?)]
         [(fx= (fxmod size width) 0)
          (let* ([count (fxquotient size width)]
                 [out (make-vector count)])
@@ -114,7 +118,9 @@
                    (vector-set! out i x)
                    (loop (fx+ i 1) (or some? (and x #t))))
                  (and some? out))))]
-        [else (sub-bytevector bytes pos (fx+ pos size))])))
+        [else
+         (and (not (all-bytes? bytes pos (fx+ pos size) #xff))
+              (sub-bytevector bytes pos (fx+ pos size)))])))
 
   ;;; Definitions
 
@@ -278,9 +284,13 @@
        (if (and (eq? (info-type info) 'string) (not (info-array? info)))
            (vector-ref raw 0)
            (vector-map (lambda (x) (and x (convert-element info x))) raw))]
-      [(or (bytevector? raw) (string? raw)) raw]
+      [(string? raw) raw]
+      [(bytevector? raw)
+       ;; A writer may give a one-byte number the byte type.
+       (if (and (fx= (bytevector-length raw) 1) (not (eq? (info-type info) 'byte)))
+           (convert-element info (bytevector-u8-ref raw 0))
+           raw)]
       [(not (info-array? info)) (convert-element info raw)]
-      [(eq? (info-type info) 'byte) (bytevector raw)]
       [else (vector (convert-element info raw))]))
 
   ;; The reading of a field in this record: a subfield's when a field it
