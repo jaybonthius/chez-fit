@@ -413,7 +413,9 @@
     (for-each
       (lambda (entry)
         (when (info-array? (cadr entry))
-          (set-cdr! (cdr entry) (list->vector (reverse (cddr entry))))))
+          ;; fit-ref hands the cached vector itself to callers.
+          (set-cdr! (cdr entry)
+            (vector->immutable-vector (list->vector (reverse (cddr entry)))))))
       out)
     (reverse! out))
 

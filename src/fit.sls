@@ -187,14 +187,14 @@
   ;; The file's CRC is checked before its records are read, so that no
   ;; message of a damaged file reaches the caller.
   (define (read-header bytes pos)
-    (define length (bytevector-length bytes))
+    (define total (bytevector-length bytes))
     (define (truncated)
-      (broken length "the file ends early"))
+      (broken total "the file ends early"))
     (define size (bytevector-u8-ref bytes pos))
     (define (not-fit)
       (broken pos (if (eqv? pos 0) "not a FIT file" "data after a FIT file that is not another one")))
     (unless (or (fx= size 12) (fx= size 14)) (not-fit))
-    (when (fx> (fx+ pos size) length) (truncated))
+    (when (fx> (fx+ pos size) total) (truncated))
     (unless (and (eqv? (bytevector-u8-ref bytes (fx+ pos 8)) (char->integer #\.))
                  (eqv? (bytevector-u8-ref bytes (fx+ pos 9)) (char->integer #\F))
                  (eqv? (bytevector-u8-ref bytes (fx+ pos 10)) (char->integer #\I))
@@ -211,7 +211,7 @@
     (let* ([records (fx+ pos size)]
            [data-size (bytevector-u32-ref bytes (fx+ pos 4) (endianness little))]
            [end (+ records data-size)])
-      (when (> (+ end 2) length) (truncated))
+      (when (> (+ end 2) total) (truncated))
       (unless (fx= (u16 bytes end #f) (crc16 bytes pos end))
         (broken end "CRC mismatch"))
       (values records end)))
