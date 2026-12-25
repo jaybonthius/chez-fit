@@ -4,11 +4,10 @@
     message-type-of message-type-name message-type-field message-type-name-ref message-type-targets
 
     info-number info-name info-type info-array? info-scale info-offset info-units
-    info-components info-subfields info-references
+    info-components info-subfields info-references info-names info-date?
 
     component-number component-bits component-scale component-offset component-accumulate?
-
-    type-names)
+)
   (import (chezscheme) (fit tables))
 
   (define-record-type component
@@ -21,7 +20,12 @@
     (nongenerative)
     (sealed #t)
     (fields number name type array? scale offset units components
-            subfields references))
+            subfields references names date?)
+    (protocol
+      (lambda (new)
+        (lambda (number name type array? scale offset units components subfields references)
+          (new number name type array? scale offset units components subfields references
+            (type-names type) (and (memq type '(date-time local-date-time)) #t))))))
 
   (define-record-type message-type
     (nongenerative)
@@ -77,13 +81,6 @@
             infos)
           targets))))
 
-  (define message-types
-    (let ([table (make-eqv-hashtable)])
-      (for-each
-        (lambda (entry) (hashtable-set! table (car entry) (table->message-type entry)))
-        message-table)
-      table))
-
   (define types
     (let ([table (make-eq-hashtable)])
       (for-each
@@ -94,6 +91,16 @@
         type-table)
       table))
 
+  (define (type-names type)
+    (hashtable-ref types type #f))
+
+  (define message-types
+    (let ([table (make-eqv-hashtable)])
+      (for-each
+        (lambda (entry) (hashtable-set! table (car entry) (table->message-type entry)))
+        message-table)
+      table))
+
   (define (message-type-of number)
     (hashtable-ref message-types number #f))
 
@@ -101,7 +108,4 @@
     (hashtable-ref (message-type-by-number type) number #f))
 
   (define (message-type-name-ref type name)
-    (hashtable-ref (message-type-by-name type) name #f))
-
-  (define (type-names type)
-    (hashtable-ref types type #f)))
+    (hashtable-ref (message-type-by-name type) name #f)))

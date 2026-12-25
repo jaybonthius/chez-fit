@@ -250,8 +250,8 @@
   (define (convert-element info x)
     (cond
       [(not (real? x)) x]
-      [(memq (info-type info) '(date-time local-date-time)) (date x)]
-      [(type-names (info-type info))
+      [(info-date? info) (date x)]
+      [(info-names info)
        => (lambda (names) (if (fixnum? x) (hashtable-ref names x x) x))]
       [else (scaled x (info-scale info) (info-offset info))]))
 
@@ -395,8 +395,7 @@
                (add! number reading
                  (cond
                    [(not (eq? reading info)) (convert-element reading raw)]
-                   [(or (type-names (info-type info))
-                        (memq (info-type info) '(date-time local-date-time)))
+                   [(or (info-names info) (info-date? info))
                     (convert-element info raw)]
                    [(eqv? (info-scale info) 1) value]
                    [else (inexact value)]))
@@ -552,8 +551,15 @@
     (let-values ([(number subfield) (resolve who m key)])
       (define (wanted? reading)
         (or (not subfield) (and reading (eq? (info-name reading) subfield))))
-      (let* ([raw (and number (raw-ref m number))]
-             [info (and number (message-info m number))]
+      (let* ([slot (and number (definition-slot (message-definition m) number))]
+             [raw (cond
+                    [(and slot (slot-raw m slot))]
+                    [(eqv? number 253) (message-timestamp-raw m)]
+                    [else #f])]
+             [info (cond
+                     [slot (slot-info slot)]
+                     [number (message-info m number)]
+                     [else #f])]
              [reading (and raw info (select m info))])
         (cond
           [raw
