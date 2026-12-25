@@ -1,5 +1,3 @@
-"""Times fitdecode on the files named on the command line."""
-
 import sys
 import time
 

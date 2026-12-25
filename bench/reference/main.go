@@ -1,5 +1,3 @@
-// Command reference times github.com/muktihari/fit on the files named on its
-// command line.
 package main
 
 import (

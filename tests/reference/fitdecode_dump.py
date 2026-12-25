@@ -1,6 +1,3 @@
-"""Writes, as Scheme data, what fitdecode decodes from each file named on the
-command line."""
-
 import math
 import sys
 

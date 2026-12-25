@@ -1,5 +1,3 @@
-// Command reference writes, as Scheme data, what github.com/muktihari/fit
-// decodes from each file named on its command line.
 package main
 
 import (
@@ -45,8 +43,6 @@ func float(f float64) string {
 	return strconv.FormatFloat(f, 'g', -1, 64)
 }
 
-// element writes one number, or #f for its base type's invalid value. With
-// scale or offset other than 1 and 0 it writes the scaled value.
 func element(v reflect.Value, base basetype.BaseType, scale, offset float64) string {
 	var n float64
 	var s string
